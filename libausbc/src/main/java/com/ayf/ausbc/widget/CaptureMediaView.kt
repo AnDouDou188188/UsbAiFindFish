@@ -68,9 +68,10 @@ class CaptureMediaView : View {
     private val C_TEXT_DARK = Color.parseColor("#212121")
 
     private val C_SHUTTER = Color.parseColor("#E53935")
-    private val C_RECOGNIZE = Color.parseColor("#00C853")
-    private val C_MOTION = Color.parseColor("#2979FF")
-    private val C_DEPTH = Color.parseColor("#0091EA")
+    // 功能符号统一鸿蒙青 #00E5FF（与底部按钮选中态一致）
+    private val C_RECOGNIZE = Color.parseColor("#00E5FF")
+    private val C_MOTION = Color.parseColor("#00E5FF")
+    private val C_DEPTH = Color.parseColor("#00E5FF")
     private val C_IDLE_DOT = Color.parseColor("#BDBDBD")
     private val C_TICK = Color.parseColor("#CCFFFFFF")  // 刻度线颜色
 

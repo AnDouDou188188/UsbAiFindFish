@@ -896,7 +896,8 @@ class StatusHudView @JvmOverloads constructor(
         val isWater = try { UVCCamera.isWater() } catch (_: Throwable) { false }
         val rowBaseline = startTop + textSizePx
         val dotCenterY = rowBaseline - textSizePx * 0.32f
-        dotPaint.color = if (isWater) 0xFF00BFFF.toInt() else 0xFF666666.toInt()
+        // 水体指示点：入水青色（对齐鸿蒙 #00E5FF）/ 未入水灰色
+        dotPaint.color = if (isWater) 0xFF00E5FF.toInt() else 0xFF666666.toInt()
         canvas.drawCircle(padH + dotRadius, dotCenterY, dotRadius, dotPaint)
         textPaint.color = Color.WHITE
         val labelX = padH + dotRadius * 2f + dotLabelGap

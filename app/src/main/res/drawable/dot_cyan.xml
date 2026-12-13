@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 模式按钮选中指示点：鸿蒙青 #00E5FF -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="@color/pic_cyan" />
+    <size android:width="5dp" android:height="5dp" />
+</shape>

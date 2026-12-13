@@ -73,7 +73,7 @@
         android:id="@+id/controlPanelLayout"
         android:layout_width="0dp"
         android:layout_height="130dp"
-        android:background="@color/black"
+        android:background="@drawable/bg_control_panel"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent" />
@@ -215,10 +215,15 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:visibility="gone"
-        android:layout_marginBottom="20dp"
+        android:background="@drawable/bg_rec_timer"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
         app:layout_constraintEnd_toEndOf="@+id/controlPanelLayout"
         app:layout_constraintStart_toStartOf="@+id/controlPanelLayout"
-        app:layout_constraintTop_toTopOf="@+id/controlPanelLayout">
+        app:layout_constraintTop_toTopOf="@+id/controlPanelLayout"
+        android:layout_marginTop="8dp">
 
         <ImageView
             android:id="@+id/recStateIv"
@@ -234,11 +239,12 @@
             android:id="@+id/recTimeTv"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="6dp"
             android:gravity="center"
             android:text="00:00"
             android:textColor="@color/white"
-            android:textSize="20sp"
+            android:textSize="18sp"
+            android:fontFamily="sans-serif-medium"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintStart_toEndOf="@id/recStateIv"
             app:layout_constraintTop_toTopOf="parent" />

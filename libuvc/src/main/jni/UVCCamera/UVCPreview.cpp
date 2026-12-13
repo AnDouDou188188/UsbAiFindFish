@@ -1259,7 +1259,13 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
             const int dest_step = buffer.stride * PREVIEW_PIXEL_BYTES;
             const int w = src_w < dest_w ? src_w : dest_w;
             const int h = frame->height < buffer.height ? frame->height : buffer.height;
-            copyFrame(src, dest, w, h, src_step, dest_step);
+            // ★ 快速路径：源行宽与目标 stride 一致时整块连续 memcpy，
+            //   避免逐行拷贝的函数调用开销（大块 memcpy 内部走 SIMD 最快）
+            if (src_step == dest_step && w == src_step) {
+                memcpy(dest, src, (size_t)w * (size_t)h);
+            } else {
+                copyFrame(src, dest, w, h, src_step, dest_step);
+            }
             ANativeWindow_unlockAndPost(*window);
         } else result = -1;
     } else result = -1;

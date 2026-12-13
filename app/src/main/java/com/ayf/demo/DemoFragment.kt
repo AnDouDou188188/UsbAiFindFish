@@ -1282,7 +1282,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (!isViewAlive()) return
         val btn = mViewBinding.recordVideoModeTv
         btn.text = if (mRecognizeEnabled) "识别 ●" else "识别 ○"
-        btn.setTextColor(if (mRecognizeEnabled) 0xFF00E676.toInt() else 0xFFD7DAE1.toInt())
+        btn.setTextColor(if (mRecognizeEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
         updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO)
     }
 
@@ -1305,7 +1305,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (!isViewAlive()) return
         val btn = mViewBinding.recordAudioModeTv
         btn.text = if (mMotionEnabled) "运动 ●" else "运动 ○"
-        btn.setTextColor(if (mMotionEnabled) 0xFF00E676.toInt() else 0xFFD7DAE1.toInt())
+        btn.setTextColor(if (mMotionEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
         updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO)
     }
 
@@ -1326,7 +1326,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val btn = mViewBinding.lensFacingBtn1
         if (mAutoRecordEnabled) {
             btn.text = "●\n记录"
-            btn.setTextColor(0xFF00E676.toInt())
+            btn.setTextColor(0xFF00E5FF.toInt())
             btn.setBackgroundResource(R.drawable.bg_rec_toggle_on)
         } else {
             btn.text = "○\n记录"
@@ -1357,18 +1357,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (!isViewAlive()) return
         val btn = mViewBinding.mutilBtn
         btn.text = if (mDepthEnabled) "水深 ●" else "水深 ○"
-        btn.setTextColor(if (mDepthEnabled) 0xFF00BFFF.toInt() else 0xFFD7DAE1.toInt())
+        btn.setTextColor(if (mDepthEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
         updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA)
     }
 
     /**
-     * 更新按钮下方的小圆点指示（蓝点=选中，透明=未选中）。
+     * 更新按钮下方的小圆点指示（青点=选中，透明=未选中，对齐鸿蒙 #00E5FF 主题）。
      *
      * @param tv 目标 TextView 按钮
      * @param isSelected 是否选中
      */
     private fun updateButtonDot(tv: TextView, isSelected: Boolean) {
-        val res = if (isSelected) R.mipmap.camera_preview_dot_blue
+        val res = if (isSelected) R.drawable.dot_cyan
         else R.drawable.camera_bottom_dot_transparent
         TextViewCompat.setCompoundDrawablesRelativeWithIntrinsicBounds(tv, 0, 0, 0, res)
         tv.compoundDrawablePadding = 5
