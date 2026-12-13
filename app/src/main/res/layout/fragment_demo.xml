@@ -49,26 +49,6 @@
         app:layout_constraintHorizontal_bias="0.5"
         tools:ignore="MissingConstraints" />
 
-    <!-- ============ 画面调节入口（HUD 下方右侧；44dp 触控达标） ============ -->
-    <TextView
-        android:id="@+id/pictureBtn"
-        android:layout_width="wrap_content"
-        android:layout_height="44dp"
-        android:layout_marginEnd="12dp"
-        android:layout_marginTop="8dp"
-        android:paddingStart="16dp"
-        android:paddingEnd="16dp"
-        android:gravity="center"
-        android:clickable="true"
-        android:focusable="true"
-        android:text="画面"
-        android:textSize="13sp"
-        android:textStyle="bold"
-        android:textColor="@color/pic_cyan"
-        android:background="@drawable/bg_hud_pill"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/statusHudView" />
-
     <View
         android:id="@+id/controlPanelLayout"
         android:layout_width="0dp"

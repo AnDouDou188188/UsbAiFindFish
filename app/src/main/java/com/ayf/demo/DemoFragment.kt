@@ -117,6 +117,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     private var mSavedUsbDevice: UsbDevice? = null
 
+    // ★ USB 打开流程进行中标志（防重入）：折叠屏折叠/展开切换会重建 Activity，
+    //   mSavedUsbDevice 不持久化（重建后为 null）；用本标志区分"正在打开"与"确实没连"，
+    //   onResume 恢复逻辑据此避免打断注册回放/授权弹窗流程（防止重复开相机导致连接错乱/黑屏）
+    private var mUsbOpening = false
+
     // ★ 最近一条媒体（照片/视频）的 content Uri：点相册缩略图时直达系统图库对应条目
     @Volatile private var mLastMediaUri: Uri? = null
 
@@ -339,9 +344,6 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         switchLayoutClick()
 
-        // ★ 画面调节入口（对齐鸿蒙 PictureSheet 面板）
-        mViewBinding.pictureBtn.setOnClickListener { showPictureSettingsDialog() }
-
         mViewBinding.captureBtn.setCaptureMode(mCameraMode)
         updateAllButtonUI()
         updateSourceButtonUI()
@@ -370,6 +372,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         // ★ HUD YOLO chip 长按 → 识别设置弹窗（对齐鸿蒙 TopHudView 长按交互）
         mViewBinding.statusHudView.onYoloLongPress = {
             showRecognizeSettingsDialog()
+        }
+        // ★ HUD"画面"胶囊 → 画面调节弹窗（对齐鸿蒙 TopHudView 画面徽标）
+        mViewBinding.statusHudView.onShowPictureSettings = {
+            showPictureSettingsDialog()
         }
 
         // ★ HUD 透明度持久化：先绑回调（用户拖动时立即保存），后读上次设置
@@ -427,7 +433,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         updateSourceButtonUI()
 
         if (mSource == CameraSource.USB) {
+            // ★ 标记 USB 打开流程进行中：USBMonitor.register 会对已插设备回放 attach 事件
+            //   （折叠屏 Activity 重建后的自动恢复通道），回放完成前 onResume 不再重复触发
+            mUsbOpening = true
             try { registerMultiCamera() } catch (e: Throwable) {
+                mUsbOpening = false
                 Logger.e(TAG, "registerMultiCamera failed", e)
             }
         }
@@ -464,7 +474,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mMainHandler.postDelayed({
             if (!isAdded || isDetached || !mIsResumed) return@postDelayed
             val needReopen = when (mSource) {
-                CameraSource.USB -> !isCameraOpened() && mSavedUsbDevice != null
+                // ★ 折叠屏适配：重建后 mSavedUsbDevice 为 null，仅按"未打开且无进行中打开流程"判断；
+                //   registerMultiCamera 会对已插设备回放 onAttachDev → 自动重连正确摄像头
+                CameraSource.USB -> !isCameraOpened() && !mUsbOpening
                 else -> mPhoneCamera == null || !(mPhoneCamera?.isPreviewing ?: false)
             }
             if (needReopen) applySource(mSource, force = true)
@@ -599,6 +611,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * @param msg SDK 返回的错误信息
      */
     private fun handleCameraError(msg: String?) {
+        mUsbOpening = false
         clearAllCameraState()
         if (mSource == CameraSource.USB) showLoading("打开失败\n${msg ?: "未知错误"}")
         stopAlarm()
@@ -610,6 +623,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * 相机已关闭：重置 YOLO/按钮状态，恢复“未连接”占位壳。
      */
     private fun handleCameraClosed() {
+        mUsbOpening = false
         clearAllCameraState()
         if (mSource == CameraSource.USB) showLoading("未连接\n请插入 USB 摄像头")
         stopAlarm()
@@ -622,6 +636,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     @SuppressLint("NewApi")
     private fun handleCameraOpened() {
+        mUsbOpening = false
         try {
             val dev = getCurrentCamera()?.getUsbDevice()
             if (dev != null) {
@@ -1011,6 +1026,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * 依次尝试 3 次延时检测，提高热插拔/授权弹窗场景下的打开成功率。
      */
     private fun openUsbCamera() {
+        mUsbOpening = true
         showLoading("正在请求 USB 授权…\n如弹出系统窗口请点「允许」")
         try { registerMultiCamera() } catch (_: Throwable) {}
 
