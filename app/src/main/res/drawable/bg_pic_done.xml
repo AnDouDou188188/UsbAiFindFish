@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面调节面板“完成”按钮：青色实心 pill -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/pic_cyan" />
+    <corners android:radius="20dp" />
+</shape>

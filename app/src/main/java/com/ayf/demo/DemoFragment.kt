@@ -183,6 +183,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mDepthWeightG = 30f
     private var mDepthTurbidity = 1
 
+    // ★ 画面调节参数（对齐鸿蒙 PictureSheet 默认值）：
+    //   增强模式 0关/1标准；亮度/对比度/饱和度 -50~50；锐度 0~100；识别框默认显示
+    private var mPicEnhanceMode = 0
+    private var mPicBrightness = 0
+    private var mPicContrast = 0
+    private var mPicSaturation = 0
+    private var mPicSharpness = 0
+    private var mDrawBoxesEnabled = true
+
     // ★ 拍照快门“咔嚓”音效（MediaActionSound：不依赖系统媒体音量开关）
     private var mShutterSound: MediaActionSound? = null
 
@@ -329,6 +338,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
 
         switchLayoutClick()
+
+        // ★ 画面调节入口（对齐鸿蒙 PictureSheet 面板）
+        mViewBinding.pictureBtn.setOnClickListener { showPictureSettingsDialog() }
 
         mViewBinding.captureBtn.setCaptureMode(mCameraMode)
         updateAllButtonUI()
@@ -641,7 +653,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         UVCCamera.setDepthMaxCm(mDepthMaxCm)
         UVCCamera.setDepthEnabled(mDepthEnabled)
 
-        updateStatusHud()
+        // ★ 恢复画面调节参数到 native 管线（增强模式/四参数/识别框开关）
+        applyPictureSettings()
 
         // ★ 对齐鸿蒙：USB 源变焦上限默认 4x（与鸿蒙 USB 分支一致）
         mViewBinding.brightnessSb.setMax(4f)
@@ -1228,7 +1241,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mPhoneRefreshRunnable = object : Runnable {
             override fun run() {
                 mPhoneOverlay?.apply {
-                    recognizeEnabled = mRecognizeEnabled
+                    recognizeEnabled = mRecognizeEnabled && mDrawBoxesEnabled
                     depthEnabled = mDepthEnabled
                     refresh()
                 }
@@ -1250,7 +1263,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         UVCCamera.setRecognizeEnabled(mRecognizeEnabled)
         (getCurrentCamera() as? CameraUVC)?.setRecognizeEnabled(mRecognizeEnabled)
         saveSwitchState(KEY_RECOGNIZE_ENABLED, mRecognizeEnabled)
-        mPhoneOverlay?.recognizeEnabled = mRecognizeEnabled
+        mPhoneOverlay?.recognizeEnabled = mRecognizeEnabled && mDrawBoxesEnabled
         updateRecognizeButtonUI()
         updateStatusHud()
         updateCaptureViewUI()
@@ -1532,6 +1545,151 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
             sound.play(MediaActionSound.SHUTTER_CLICK)
         } catch (_: Throwable) {}
+    }
+
+    /**
+     * 下发画面调节参数到 native 管线（对齐鸿蒙 PictureSheet）：
+     * 增强模式开关 + 亮度/对比度/饱和度/锐度四参数 + 识别框显示开关。
+     * 参数为全局静态（atomic store），调用开销极小，可随拖动实时下发。
+     */
+    private fun applyPictureSettings() {
+        try {
+            UVCCamera.setEnhanceEnabled(mPicEnhanceMode == 1)
+            UVCCamera.setPictureParams(mPicBrightness, mPicContrast, mPicSaturation, mPicSharpness)
+            UVCCamera.setDrawBoxes(mDrawBoxesEnabled)
+        } catch (t: Throwable) {
+            Logger.e(TAG, "applyPictureSettings failed", t)
+        }
+        // 手机源识别框同步开关（识别/报警照常运行，仅隐藏框与文字绘制）
+        mPhoneOverlay?.recognizeEnabled = mRecognizeEnabled && mDrawBoxesEnabled
+    }
+
+    /**
+     * 画面调节弹窗（对齐鸿蒙 PictureSheet）：
+     * 增强模式（关/标准）+ 识别框显示 + 亮度/锐度/对比度/饱和度四滑条 + 水下推荐值。
+     * 拖动实时生效，松手/点击即时持久化，关闭弹窗不丢失。
+     */
+    private fun showPictureSettingsDialog() {
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_picture_settings, null)
+        val enhanceOffBtn = view.findViewById<TextView>(R.id.picEnhanceOffBtn)
+        val enhanceStdBtn = view.findViewById<TextView>(R.id.picEnhanceStdBtn)
+        val boxesOnBtn   = view.findViewById<TextView>(R.id.picBoxesOnBtn)
+        val boxesOffBtn  = view.findViewById<TextView>(R.id.picBoxesOffBtn)
+        val brightnessTv = view.findViewById<TextView>(R.id.picBrightnessTv)
+        val sharpnessTv  = view.findViewById<TextView>(R.id.picSharpnessTv)
+        val contrastTv   = view.findViewById<TextView>(R.id.picContrastTv)
+        val saturationTv = view.findViewById<TextView>(R.id.picSaturationTv)
+        val brightnessSb = view.findViewById<IndicatorSeekBar>(R.id.picBrightnessSb)
+        val sharpnessSb  = view.findViewById<IndicatorSeekBar>(R.id.picSharpnessSb)
+        val contrastSb   = view.findViewById<IndicatorSeekBar>(R.id.picContrastSb)
+        val saturationSb = view.findViewById<IndicatorSeekBar>(R.id.picSaturationSb)
+        val recommendBtn = view.findViewById<TextView>(R.id.picRecommendBtn)
+        val doneBtn      = view.findViewById<TextView>(R.id.picDoneBtn)
+
+        val dialog = android.app.Dialog(ctx)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(view)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            val w = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+            setLayout(w, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.55f)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+        view.clipToOutline = true
+
+        fun fmtSigned(v: Int) = if (v > 0) "+$v" else "$v"
+        fun syncModeUI() {
+            enhanceOffBtn.isSelected = mPicEnhanceMode == 0
+            enhanceStdBtn.isSelected = mPicEnhanceMode == 1
+        }
+        fun syncBoxesUI() {
+            boxesOnBtn.isSelected = mDrawBoxesEnabled
+            boxesOffBtn.isSelected = !mDrawBoxesEnabled
+        }
+        fun syncValueUI() {
+            brightnessTv.text = fmtSigned(mPicBrightness)
+            sharpnessTv.text = "$mPicSharpness"
+            contrastTv.text = fmtSigned(mPicContrast)
+            saturationTv.text = fmtSigned(mPicSaturation)
+        }
+        fun persist() {
+            settingsPrefs.edit()
+                .putInt(KEY_PIC_ENHANCE_MODE, mPicEnhanceMode)
+                .putInt(KEY_PIC_BRIGHTNESS, mPicBrightness)
+                .putInt(KEY_PIC_CONTRAST, mPicContrast)
+                .putInt(KEY_PIC_SATURATION, mPicSaturation)
+                .putInt(KEY_PIC_SHARPNESS, mPicSharpness)
+                .putBoolean(KEY_PIC_DRAW_BOXES, mDrawBoxesEnabled)
+                .apply()
+        }
+
+        enhanceOffBtn.setOnClickListener {
+            mPicEnhanceMode = 0; syncModeUI(); applyPictureSettings(); persist()
+        }
+        enhanceStdBtn.setOnClickListener {
+            mPicEnhanceMode = 1; syncModeUI(); applyPictureSettings(); persist()
+        }
+        boxesOnBtn.setOnClickListener {
+            mDrawBoxesEnabled = true; syncBoxesUI(); applyPictureSettings(); persist()
+        }
+        boxesOffBtn.setOnClickListener {
+            mDrawBoxesEnabled = false; syncBoxesUI(); applyPictureSettings(); persist()
+        }
+
+        // 滑条初始化：先设定进度再绑定监听，避免初始回调触发多余下发
+        brightnessSb.setProgress((mPicBrightness + 50).toFloat())
+        sharpnessSb.setProgress(mPicSharpness.toFloat())
+        contrastSb.setProgress((mPicContrast + 50).toFloat())
+        saturationSb.setProgress((mPicSaturation + 50).toFloat())
+
+        /**
+         * 绑定一条参数滑条：offset=true 时 0..100 映射到 -50..+50（避免负数 min）。
+         * 拖动实时生效，松手持久化。
+         */
+        fun bindSeek(sb: IndicatorSeekBar, offset: Boolean, apply: (Int) -> Unit) {
+            sb.setOnSeekChangeListener(object : OnSeekChangeListener {
+                override fun onSeeking(seekParams: SeekParams) {
+                    val v = if (offset) seekParams.progress - 50 else seekParams.progress
+                    apply(v)
+                    syncValueUI()
+                    applyPictureSettings()
+                }
+                override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+                override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) { persist() }
+            })
+        }
+        bindSeek(brightnessSb, true)  { mPicBrightness = it }
+        bindSeek(sharpnessSb, false)  { mPicSharpness = it }
+        bindSeek(contrastSb, true)    { mPicContrast = it }
+        bindSeek(saturationSb, true)  { mPicSaturation = it }
+
+        recommendBtn.setOnClickListener {
+            mPicBrightness = PIC_REC_BRIGHTNESS
+            mPicSharpness = PIC_REC_SHARPNESS
+            mPicContrast = PIC_REC_CONTRAST
+            mPicSaturation = PIC_REC_SATURATION
+            brightnessSb.setProgress((PIC_REC_BRIGHTNESS + 50).toFloat())
+            sharpnessSb.setProgress(PIC_REC_SHARPNESS.toFloat())
+            contrastSb.setProgress((PIC_REC_CONTRAST + 50).toFloat())
+            saturationSb.setProgress((PIC_REC_SATURATION + 50).toFloat())
+            syncValueUI()
+            applyPictureSettings()
+            persist()
+            showTip("已应用水下推荐值")
+        }
+
+        doneBtn.setOnClickListener { dialog.dismiss() }
+
+        syncModeUI()
+        syncBoxesUI()
+        syncValueUI()
+        dialog.show()
     }
 
     /**
@@ -2029,6 +2187,14 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mMotionEnabled = settingsPrefs.getBoolean(KEY_MOTION_ENABLED, false)
         mDepthEnabled = settingsPrefs.getBoolean(KEY_DEPTH_ENABLED, false)
         mAutoRecordEnabled = settingsPrefs.getBoolean(KEY_AUTO_RECORD_ENABLED, false)
+        // ★ 恢复画面调节参数（默认值对齐鸿蒙：增强关、四参数 0、识别框显示）
+        mPicEnhanceMode = settingsPrefs.getInt(KEY_PIC_ENHANCE_MODE, 0)
+        mPicBrightness = settingsPrefs.getInt(KEY_PIC_BRIGHTNESS, 0)
+        mPicContrast = settingsPrefs.getInt(KEY_PIC_CONTRAST, 0)
+        mPicSaturation = settingsPrefs.getInt(KEY_PIC_SATURATION, 0)
+        mPicSharpness = settingsPrefs.getInt(KEY_PIC_SHARPNESS, 0)
+        mDrawBoxesEnabled = settingsPrefs.getBoolean(KEY_PIC_DRAW_BOXES, true)
+        applyPictureSettings()
         // ★ 恢复水平旋转索引（0..3 对应 0°/90°/180°/270°），与 routeCameraAction 的持久化配对；
         //   兼容任意脏数据：取模归一化到 0..3，保证画面与按钮文字一致
         mRateCnt = ((settingsPrefs.getInt(KEY_ROUTE_CNT, 0) % 4) + 4) % 4
@@ -2955,6 +3121,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val KEY_DEPTH_ENABLED = "depth_enabled"
         private const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
         private const val KEY_ZOOM_SCALE = "zoom_scale"
+        // ★ 画面调节（对齐鸿蒙 PictureSheet）
+        private const val KEY_PIC_ENHANCE_MODE = "pic_enhance_mode"
+        private const val KEY_PIC_BRIGHTNESS = "pic_brightness"
+        private const val KEY_PIC_CONTRAST = "pic_contrast"
+        private const val KEY_PIC_SATURATION = "pic_saturation"
+        private const val KEY_PIC_SHARPNESS = "pic_sharpness"
+        private const val KEY_PIC_DRAW_BOXES = "pic_draw_boxes"
+        // ★ 水下推荐值（对齐鸿蒙 PictureSheet：亮度+15 锐度60 对比度+20 饱和度+10）
+        private const val PIC_REC_BRIGHTNESS = 15
+        private const val PIC_REC_SHARPNESS = 60
+        private const val PIC_REC_CONTRAST = 20
+        private const val PIC_REC_SATURATION = 10
         private const val KEY_ROUTE_CNT = "route_angle_index"
         // ★ 拍摄模式（截图/录像）持久化键：重启后中央按钮保持上次模式
         private const val KEY_CAPTURE_MODE = "capture_mode"

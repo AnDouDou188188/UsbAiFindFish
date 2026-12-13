@@ -15,4 +15,16 @@
     <color name="color_blue">#007dff</color>
     <color name="color_yellow">#FFFF00</color>
     <color name="color_pink">#FF00FF</color>
+
+    <!-- 画面调节面板（对齐鸿蒙 PictureSheet 深色风格） -->
+    <color name="pic_cyan">#00E5FF</color>
+    <color name="pic_cyan_dim">#3300E5FF</color>
+    <color name="pic_panel_bg">#16191F</color>
+    <color name="pic_chip_bg">#23262E</color>
+    <color name="pic_text_primary">#E8EAED</color>
+    <color name="pic_text_secondary">#8E929B</color>
+    <color name="pic_text_on_cyan">#0A0C10</color>
+    <color name="pic_divider">#262A33</color>
+    <color name="pic_track_bg">#2A2E38</color>
+    <color name="pic_pill_bg">#CC16191F</color>
 </resources>

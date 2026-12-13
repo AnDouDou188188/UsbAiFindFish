@@ -228,12 +228,15 @@ static float g_depth_entry_brightness = -1.0f;
 static int g_depth_bright_rise_count = 0;
 
 // ================================================================
-// 变焦 / 增强
+// 变焦 / 画面增强（对齐鸿蒙 PictureSheet 参数体系）
 // ================================================================
 static std::atomic<float> g_zoom_scale(1.0f);
-static std::atomic<int>  g_enhance_level(0);
-static std::atomic<bool> g_enhance_enabled(false);
-static cv::Ptr<cv::CLAHE> g_clahe_cache;
+static std::atomic<bool> g_enhance_enabled(false);   // 增强模式：false=关 / true=标准
+static std::atomic<int>  g_pic_brightness(0);        // 亮度 -50~50
+static std::atomic<int>  g_pic_contrast(0);          // 对比度 -50~50
+static std::atomic<int>  g_pic_saturation(0);        // 饱和度 -50~50
+static std::atomic<int>  g_pic_sharpness(0);         // 锐度 0~100
+static std::atomic<bool> g_draw_boxes(true);         // 识别框显示（关闭不影响识别/录像）
 
 static int64_t now_ms() {
     struct timespec t;
@@ -242,73 +245,66 @@ static int64_t now_ms() {
 }
 
 // ================================================================
-// 增强（参考鸿蒙 yuv_pipeline.cpp ApplyFrameEnhance 的单趟并行思路）
-//   ① 自适应对比度 LUT（保持原语义，开销低）
-//   ② level>=2：L 通道 CLAHE
-//   ③ unsharp：3x3 盒滤波（cv::blur，NEON HAL + 多线程）+ 单趟 parallel_for_ 合成，
-//      替代原 GaussianBlur + addWeighted 两趟全帧遍历，全帧访存减半
+// 画面增强（与鸿蒙 yuv_pipeline.cpp ApplyFrameEnhance 逐行同构）
+//   ① cv::blur 3x3 盒滤波（NEON HAL 加速，BORDER_REPLICATE 防边缘黑边）
+//   ② 单趟 parallel_for_ 并行合成：细锐 unsharp + 对比度 + 饱和度 + 亮度
+//      全帧访存仅两遍（blur 一遍 + 合成一遍），替代多趟全帧遍历
+//   ③ 定标与鸿蒙一致：a3=1843+sharp*1600/100（基础锐化 0.45 + 用户锐度），
+//      对比度 cf=256*(100+contrast)/100，饱和度 sf=256*(100+saturation)/100
+//   ④ 中间结果全程 int 精度，仅最后统一 clamp 一次
 // ================================================================
-static void enhanceImage(cv::Mat& rgba, int level) {
-    if (level <= 0 || rgba.empty() || rgba.type() != CV_8UC4) return;
-    {
-        cv::Mat gray;
-        cv::cvtColor(rgba, gray, cv::COLOR_RGBA2GRAY);
-        double minVal, maxVal;
-        cv::minMaxLoc(gray, &minVal, &maxVal);
-        double range = maxVal - minVal;
-        if (range > 5.0 && range < 230.0) {
-            double targetRange = 235.0;
-            double alpha = targetRange / range;
-            float strength = (level >= 2) ? 1.0f : 0.5f;
-            alpha = 1.0f + (alpha - 1.0f) * strength;
-            double beta = -minVal * (alpha - 1.0f) * strength;
-            uchar lut[256];
-            for (int i = 0; i < 256; i++) {
-                int v = (int)(alpha * i + beta);
-                lut[i] = (uchar)(v < 0 ? 0 : (v > 255 ? 255 : v));
-            }
-            cv::Mat lutMat(1, 256, CV_8UC1, lut);
-            cv::LUT(rgba, lutMat, rgba);
-        }
-    }
-    if (level >= 2) {
-        cv::Mat bgr;
-        cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
-        cv::Mat lab;
-        cv::cvtColor(bgr, lab, cv::COLOR_BGR2Lab);
-        std::vector<cv::Mat> ch;
-        cv::split(lab, ch);
-        if (!g_clahe_cache) {
-            g_clahe_cache = cv::createCLAHE();
-            g_clahe_cache->setClipLimit(2.5);
-            g_clahe_cache->setTilesGridSize(cv::Size(8, 8));
-        }
-        g_clahe_cache->apply(ch[0], ch[0]);
-        cv::merge(ch, lab);
-        cv::cvtColor(lab, bgr, cv::COLOR_Lab2BGR);
-        cv::cvtColor(bgr, rgba, cv::COLOR_BGR2RGBA);
-    }
-    {
-        // ★ 3x3 盒滤波 unsharp：out = v + (v - blur) * k，k 量化到 1/256
-        //   thread_local：preview / capture 两线程各自复用，避免每帧分配
-        static thread_local cv::Mat blurBuf;
-        cv::blur(rgba, blurBuf, cv::Size(3, 3), cv::Point(-1, -1), cv::BORDER_REPLICATE);
-        const int kq = (level >= 2) ? 179 : 102;   // k*256：0.7 / 0.4
-        const int W = rgba.cols, H = rgba.rows;
-        uint8_t* dp = rgba.ptr<uint8_t>();
-        const uint8_t* bp = blurBuf.ptr<uint8_t>();
-        cv::parallel_for_(cv::Range(0, H), [&](const cv::Range& r) {
-            for (int y = r.start; y < r.end; ++y) {
-                uint8_t* d = dp + (size_t)y * W * 4;
-                const uint8_t* b = bp + (size_t)y * W * 4;
-                for (int x = 0; x < W * 4; ++x) {
-                    int v = d[x];
-                    int o = v + (((v - (int)b[x]) * kq) >> 8);
-                    d[x] = (uint8_t)(o < 0 ? 0 : (o > 255 ? 255 : o));
+static void enhanceImage(cv::Mat& rgba) {
+    if (rgba.empty() || rgba.type() != CV_8UC4) return;
+    const int bright     = g_pic_brightness.load();
+    const int contrast   = g_pic_contrast.load();
+    const int saturation = g_pic_saturation.load();
+    const int sharp      = g_pic_sharpness.load();
+
+    // thread_local：preview / capture 两线程各自复用，避免每帧分配
+    static thread_local cv::Mat blurBuf;
+    cv::blur(rgba, blurBuf, cv::Size(3, 3), cv::Point(-1, -1), cv::BORDER_REPLICATE);
+
+    const int userSharp = sharp > 0 ? sharp * 1600 / 100 : 0;
+    const int a3 = 1843 + userSharp;
+    const int cf = 256 * (100 + contrast) / 100;
+    const int sf = 256 * (100 + saturation) / 100;
+    const bool doBcs = (bright != 0 || contrast != 0 || saturation != 0);
+    const int W = rgba.cols, H = rgba.rows;
+    uint8_t* dp = rgba.ptr<uint8_t>();
+    const uint8_t* bp = blurBuf.ptr<uint8_t>();
+    cv::parallel_for_(cv::Range(0, H), [&](const cv::Range& r) {
+        for (int y = r.start; y < r.end; ++y) {
+            uint8_t* d = dp + (size_t)y * W * 4;
+            const uint8_t* b = bp + (size_t)y * W * 4;
+            for (int x = 0; x < W; ++x, d += 4, b += 4) {
+                int v0 = d[0], v1 = d[1], v2 = d[2];
+                // 细锐（unsharp）：v + (v - blur) * a3 / 4096
+                v0 += (((v0 - (int)b[0]) * a3) >> 12);
+                v1 += (((v1 - (int)b[1]) * a3) >> 12);
+                v2 += (((v2 - (int)b[2]) * a3) >> 12);
+                if (doBcs) {
+                    // 对比度（围绕 128 拉伸/压缩）
+                    if (cf != 256) {
+                        v0 = ((v0 - 128) * cf >> 8) + 128;
+                        v1 = ((v1 - 128) * cf >> 8) + 128;
+                        v2 = ((v2 - 128) * cf >> 8) + 128;
+                    }
+                    // 饱和度（向灰度混合 / 背离灰度增强）
+                    if (sf != 256) {
+                        const int gray = (v0 * 299 + v1 * 587 + v2 * 114) / 1000;
+                        v0 = gray + ((v0 - gray) * sf >> 8);
+                        v1 = gray + ((v1 - gray) * sf >> 8);
+                        v2 = gray + ((v2 - gray) * sf >> 8);
+                    }
+                    // 亮度（最后叠加，统一 clamp）
+                    v0 += bright; v1 += bright; v2 += bright;
                 }
+                d[0] = (uint8_t)(v0 < 0 ? 0 : (v0 > 255 ? 255 : v0));
+                d[1] = (uint8_t)(v1 < 0 ? 0 : (v1 > 255 ? 255 : v1));
+                d[2] = (uint8_t)(v2 < 0 ? 0 : (v2 > 255 ? 255 : v2));
             }
-        }, 64);
-    }
+        }
+    }, 64);
 }
 
 // ================================================================
@@ -1214,7 +1210,7 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
             cv::resize(rgba(roi), zoomBuf, cv::Size(W, H), 0, 0, cv::INTER_LINEAR);
             zoomBuf.copyTo(rgba);
         }
-        if (g_enhance_enabled.load()) enhanceImage(rgba, g_enhance_level.load());
+        if (g_enhance_enabled.load()) enhanceImage(rgba);
         draw_time(rgba);
         static int s_motion_tick = 0;
         if ((++s_motion_tick & 1) == 0) update_motion_level(rgba);
@@ -1241,7 +1237,8 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
                 cv::cvtColor(rgba, rgb, cv::COLOR_RGBA2RGB);
                 yolo_submit_frame(rgb);
             }
-            draw_detections(rgba);
+            // ★ 识别框显示开关（对齐鸿蒙 drawBoxesOn）：关闭只隐藏画面框，识别/录像不受影响
+            if (g_draw_boxes.load()) draw_detections(rgba);
         } else {
             pthread_mutex_lock(&g_det_mutex);
             g_last_detections.clear();
@@ -1657,7 +1654,6 @@ pthread_mutex_unlock(&g_model_mutex);
 if (g_ft_face) { FT_Done_Face(g_ft_face); g_ft_face = nullptr; }
 if (g_ft_lib) { FT_Done_FreeType(g_ft_lib); g_ft_lib = nullptr; }
 g_font_data.clear(); g_font_data.shrink_to_fit(); g_ft_last_size = -1;
-g_clahe_cache = nullptr;
 pthread_mutex_unlock(&g_yolo_init_mutex);
 }
 
@@ -1772,15 +1768,25 @@ return g_enhance_enabled.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_ayf_uvc_UVCCamera_nativeSetEnhanceLevel(JNIEnv* env, jclass clazz, jint level) {
-if (level < 0) level = 0;
-if (level > 2) level = 2;
-g_enhance_level.store(level);
+Java_com_ayf_uvc_UVCCamera_nativeSetPictureParams(JNIEnv* env, jclass clazz,
+jint brightness, jint contrast, jint saturation, jint sharpness) {
+if (brightness < -50) brightness = -50;
+if (brightness > 50) brightness = 50;
+if (contrast < -50) contrast = -50;
+if (contrast > 50) contrast = 50;
+if (saturation < -50) saturation = -50;
+if (saturation > 50) saturation = 50;
+if (sharpness < 0) sharpness = 0;
+if (sharpness > 100) sharpness = 100;
+g_pic_brightness.store(brightness);
+g_pic_contrast.store(contrast);
+g_pic_saturation.store(saturation);
+g_pic_sharpness.store(sharpness);
 }
 
-extern "C" JNIEXPORT jint JNICALL
-        Java_com_ayf_uvc_UVCCamera_nativeGetEnhanceLevel(JNIEnv* env, jclass clazz) {
-return g_enhance_level.load();
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetDrawBoxes(JNIEnv* env, jclass clazz, jboolean enabled) {
+g_draw_boxes.store(enabled == JNI_TRUE);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL

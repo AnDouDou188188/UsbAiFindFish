@@ -135,8 +135,8 @@ public class UVCCamera {
 	public static native float[]   nativeGetDetectionsDetailed();
 	public static native void      nativeSetEnhanceEnabled(boolean enabled);
 	public static native boolean   nativeIsEnhanceEnabled();
-	public static native void      nativeSetEnhanceLevel(int level);
-	public static native int       nativeGetEnhanceLevel();
+	public static native void      nativeSetPictureParams(int brightness, int contrast, int saturation, int sharpness);
+	public static native void      nativeSetDrawBoxes(boolean enabled);
 
 	// ================================================================
 	// ★ 对外封装
@@ -176,8 +176,8 @@ public class UVCCamera {
 	public static float[] getDetectionsDetailed()             { return nativeGetDetectionsDetailed(); }
 	public static void setEnhanceEnabled(boolean enabled)     { nativeSetEnhanceEnabled(enabled); }
 	public static boolean isEnhanceEnabled()                  { return nativeIsEnhanceEnabled(); }
-	public static void setEnhanceLevel(int level)             { nativeSetEnhanceLevel(level); }
-	public static int getEnhanceLevel()                       { return nativeGetEnhanceLevel(); }
+	public static void setPictureParams(int b, int c, int s, int sh) { nativeSetPictureParams(b, c, s, sh); }
+	public static void setDrawBoxes(boolean enabled)          { nativeSetDrawBoxes(enabled); }
 
 	// ================================================================
 	// 原始字段

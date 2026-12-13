@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面调节面板背景：鸿蒙 PictureSheet 深色圆角面板 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/pic_panel_bg" />
+    <corners android:radius="24dp" />
+</shape>
