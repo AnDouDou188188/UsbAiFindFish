@@ -6,7 +6,7 @@
 >
 > **v1.0.0 first public release**: an Android fishing app **built around USB underwater fishing cameras (UVC)** — the bundled libuvc opens UVC fish finders directly: plug-and-play after system USB authorization, automatic switching on (un)plug, phone front/rear cameras in the same UI; bundled with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection in the fish-finding context, treated as fish-activity signals); **auto alarm recording** on detection (alert sound + video saved to the gallery); plus motion-triggered recording, water-depth estimation, photo/video/burst capture, a status HUD, effects and zoom. All inference runs locally on the device (NCNN + OpenCV, arm64-v8a) — no network, no cloud · **compliant first launch**: a privacy-policy consent dialog appears before anything else — permissions and crash reporting (Bugly) start only after consent, declining exits the app; USB cameras use USB authorization and need no camera permission · contains **no OCR, no face recognition, no voice recognition** — no biometric capabilities, no sensitive personal data.
 
-![logo](images/logo.png)
+<img src="docs/store/icon_216.png" width="128" alt="AI探鱼 · UsbAiFindFish" />
 
 **中文**
 
@@ -62,15 +62,16 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 
 ## 运行截图 / Screenshots
 
-> 截图正在整理，稍后补充 / Screenshots are being prepared.
+> 以下为 Android 真机（Samsung Galaxy）界面实拍截图；USB 探鱼摄像头实拍画面待插入设备后补充更新。
+> Real-device UI screenshots below (Samsung Galaxy); USB fish-finder camera captures will be added once the device is connected.
 
-| USB 探鱼 + 鱼种识别 / USB camera + fish detection | 识别设置 / Detection settings |
+| 主界面 + YOLO 识别 / Main screen + YOLO detection | 识别设置 / Detection settings |
 |---|---|
-| ![USB fish detect](docs/screenshots/01_usb_fish_detect.jpg) | ![Detection settings](docs/screenshots/02_detect_settings.jpg) |
+| ![Main screen + YOLO detection](docs/screenshots/01_main_detect.jpg) | ![Detection settings](docs/screenshots/02_detect_settings.jpg) |
 
-| YOLO 80 类识别 / YOLO 80-class detection | 主界面 / Main screen |
+| 首启隐私政策弹窗 / Privacy consent dialog | USB 探鱼实拍 / USB fish-finder capture |
 |---|---|
-| ![YOLO detect](docs/screenshots/03_yolo_detect.jpg) | ![Main screen](docs/screenshots/04_main.jpg) |
+| ![Privacy consent](docs/screenshots/03_privacy_consent.jpg) | *待插入 USB 探鱼摄像头后更新 / To be updated after plugging in the USB fish-finder camera* |
 
 ---
 
