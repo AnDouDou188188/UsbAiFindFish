@@ -38,6 +38,16 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- USB 摄像头插入唤起：系统弹窗用户确认后才启动（非自启动），
+                 设备匹配规则复用 UVC 过滤器 default_device_filter.xml -->
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/default_device_filter" />
         </activity>
 
         <activity android:name="com.ayf.demo.MainActivity"

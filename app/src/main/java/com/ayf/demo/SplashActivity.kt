@@ -63,9 +63,16 @@ class SplashActivity : AppCompatActivity() {
         mHandler.postDelayed(mJumpRunnable, 800)
     }
 
-    /** 跳转主界面并结束启动页 */
+    /**
+     * 跳转主界面并结束启动页。
+     * ★ CLEAR_TOP|SINGLE_TOP：USB 摄像头插入唤起时若主界面已在任务栈中，
+     *   回收复用已有实例，避免重复压栈（App 在后台时插拔 USB 的常见场景）。
+     */
     private fun startMainActivity() {
-        startActivity(Intent(this, MainActivity::class.java))
+        startActivity(
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
         finish()
     }
 
