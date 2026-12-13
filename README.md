@@ -1,20 +1,20 @@
 # UsbAiFindFish — AI探鱼 / USB AI Fishing Camera (Android)
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green) ![Offline](https://img.shields.io/badge/inference-100%25%20on--device-orange) ![Store](https://img.shields.io/badge/store-Huawei%20AppGallery-red)
+![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green) ![Offline](https://img.shields.io/badge/inference-100%25%20on--device-orange)
 
-> **v1.0.0 首个正式版 / First public release**：以 **USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用——内嵌 libuvc 直开摄像头，系统 USB 授权后即插即用，拔出/插入自动切换，手机前后置摄像头同一界面无缝切换；内置**自训练 21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（水鸟、船只、风筝等水面目标在探鱼语境下同样计入识别与计数，视为鱼群活动信号）；识别到目标**自动告警录像**（提示音 + 录像自动存相册）；另含运动检测自动录像、水深估算、拍照/录像/连拍成片、HUD 状态栏、画面特效与变焦等实用功能。全部推理在设备本地完成（NCNN + OpenCV，arm64-v8a），无需联网，不依赖云端 · **首启动合规**：先弹《隐私政策》同意弹窗，同意后才申请权限、才初始化崩溃上报（Bugly），不同意则退出应用；USB 摄像头走系统 USB 授权，无需相机权限 · **不含 OCR、人脸识别、语音识别**等非核心功能，不涉及生物识别与敏感个人信息。
+> **v1.0.0 首个正式版 / First public release**：以 **USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用——内嵌 libuvc 直开摄像头，系统 USB 授权后即插即用，拔出/插入自动切换，手机前后置摄像头同一界面无缝切换；内置**自训练 21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（水鸟、船只、风筝等水面目标在探鱼语境下同样计入识别与计数，视为鱼群活动信号）；识别到目标**自动告警录像**（提示音 + 录像自动存相册）；另含运动检测自动录像、水深估算、拍照/录像/连拍成片、HUD 状态栏、画面特效与变焦等实用功能。全部推理在设备本地完成（NCNN + OpenCV，arm64-v8a），无需联网，不依赖云端 · **首启动合规**：先弹《隐私政策》同意弹窗，同意后才申请权限、才初始化崩溃上报（Bugly），不同意则退出应用；USB 摄像头走系统 USB 授权，无需相机权限。
 >
-> **v1.0.0 first public release**: an Android fishing app **built around USB underwater fishing cameras (UVC)** — the bundled libuvc opens UVC fish finders directly: plug-and-play after system USB authorization, automatic switching on (un)plug, phone front/rear cameras in the same UI; bundled with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection in the fish-finding context, treated as fish-activity signals); **auto alarm recording** on detection (alert sound + video saved to the gallery); plus motion-triggered recording, water-depth estimation, photo/video/burst capture, a status HUD, effects and zoom. All inference runs locally on the device (NCNN + OpenCV, arm64-v8a) — no network, no cloud · **compliant first launch**: a privacy-policy consent dialog appears before anything else — permissions and crash reporting (Bugly) start only after consent, declining exits the app; USB cameras use USB authorization and need no camera permission · contains **no OCR, no face recognition, no voice recognition** — no biometric capabilities, no sensitive personal data.
+> **v1.0.0 first public release**: an Android fishing app **built around USB underwater fishing cameras (UVC)** — the bundled libuvc opens UVC fish finders directly: plug-and-play after system USB authorization, automatic switching on (un)plug, phone front/rear cameras in the same UI; bundled with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection in the fish-finding context, treated as fish-activity signals); **auto alarm recording** on detection (alert sound + video saved to the gallery); plus motion-triggered recording, water-depth estimation, photo/video/burst capture, a status HUD, effects and zoom. All inference runs locally on the device (NCNN + OpenCV, arm64-v8a) — no network, no cloud · **compliant first launch**: a privacy-policy consent dialog appears before anything else — permissions and crash reporting (Bugly) start only after consent, declining exits the app; USB cameras use USB authorization and need no camera permission.
 
-<img src="docs/store/icon_216.png" width="128" alt="AI探鱼 · UsbAiFindFish" />
+<img src="docs/icon_216.png" width="128" alt="AI探鱼 · UsbAiFindFish" />
 
 **中文**
 
-UsbAiFindFish（AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、HUD 信息栏、黑白滤镜/动画/颤抖特效与滑杆变焦等实用功能。全部推理在设备本地完成，无需联网，不依赖云端；应用不含 OCR、人脸识别、语音识别等能力，不涉及敏感个人信息。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
+UsbAiFindFish（AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、HUD 信息栏、黑白滤镜/动画/颤抖特效与滑杆变焦等实用功能。全部推理在设备本地完成，无需联网，不依赖云端。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
 
 **English**
 
-UsbAiFindFish is an Android fishing app **built around USB underwater fishing cameras (UVC)**: plug-and-play fish finders (the feed opens right after system USB authorization, auto-switching on plug/unplug and at cold start when present), paired with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection and counting in the fish-finding context, treated as fish-activity signals), plus **auto alarm recording** on detection (alert sound + video saved to the gallery). The phone's front/rear cameras live in the same UI, alongside motion-triggered recording, water-depth estimation, photo/video/burst capture, a HUD, B&W/animation/shake effects and slider zoom. All inference runs locally on the device; no network or cloud service is required. The app contains no OCR, face or voice recognition — no sensitive personal data. On first launch a privacy-policy consent dialog appears before anything else; no permission and no sensitive capability starts before consent.
+UsbAiFindFish is an Android fishing app **built around USB underwater fishing cameras (UVC)**: plug-and-play fish finders (the feed opens right after system USB authorization, auto-switching on plug/unplug and at cold start when present), paired with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection and counting in the fish-finding context, treated as fish-activity signals), plus **auto alarm recording** on detection (alert sound + video saved to the gallery). The phone's front/rear cameras live in the same UI, alongside motion-triggered recording, water-depth estimation, photo/video/burst capture, a HUD, B&W/animation/shake effects and slider zoom. All inference runs locally on the device; no network or cloud service is required. On first launch a privacy-policy consent dialog appears before anything else; no permission and no sensitive capability starts before consent.
 
 ---
 
@@ -145,7 +145,6 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 2. 构建签名包：`gradlew.bat :app:assembleRelease`。
 3. 在 GitHub 创建 Release，tag 采用 `vX.Y.Z` 格式（如 `v1.0.1`，与 versionName 一致）。
 4. 上传签名 apk 作为附件（如 `UsbAiFindFish_v1.0.1.apk`）。
-5. 华为应用市场（AGC）发布流程、签名与权限填报材料见 [docs/HUAWEI_APPGALLERY_RELEASE.md](docs/HUAWEI_APPGALLERY_RELEASE.md)。
 
 **English**
 
@@ -153,7 +152,6 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 2. Build the signed package: `gradlew.bat :app:assembleRelease`.
 3. Create a GitHub Release with a `vX.Y.Z` tag (e.g. `v1.0.1`, matching the versionName).
 4. Attach the signed apk (e.g. `UsbAiFindFish_v1.0.1.apk`).
-5. For AppGallery (AGC) publishing — signing, permission declarations and review checklist — see [docs/HUAWEI_APPGALLERY_RELEASE.md](docs/HUAWEI_APPGALLERY_RELEASE.md).
 
 ---
 
@@ -178,7 +176,7 @@ libuvc/src/main/
 └── assets/                    # 内置模型（fishm_640 / yolo26m_640）+ 水印字体
 libnative/                     # 原生辅助库（aar）
 indicatorseekbar/              # 滑杆控件
-docs/                          # 华为上架手册、隐私政策、商店截图占位
+docs/                          # 隐私政策、真机截图与图标
 ```
 
 ---
@@ -198,7 +196,7 @@ docs/                          # 华为上架手册、隐私政策、商店截�
 > **隐私合规 / Privacy compliance**：首次启动先弹《隐私政策》同意弹窗，**同意前不申请任何权限、不初始化任何敏感能力（含 Bugly 崩溃上报）**，不同意则退出应用；同意后进入相机功能时才申请相机/麦克风权限（仅 Android 9 及以下额外申请存储权限；Android 10+ 拍照录像通过 MediaStore 写入系统相册，无需任何存储权限）；USB/UVC 摄像头走系统 USB 授权，即插即用。
 > / On first launch a privacy-policy consent dialog appears before anything else; **no permission is requested and no sensitive capability (including Bugly crash reporting) starts before consent**, and declining exits the app. Camera/microphone permissions are requested only when entering the camera feature after consent (storage permission additionally on Android 9 and below only; on Android 10+ photos/videos are saved to the gallery via MediaStore with no storage permission); USB/UVC cameras use system USB authorization — plug and play.
 
-本应用不含 OCR、人脸识别、语音识别等能力，不收集生物识别信息；全部 AI 推理离线完成。完整隐私政策见 [docs/PRIVACY.md](docs/PRIVACY.md)。/ The app contains no OCR, face or voice recognition and collects no biometric data; all AI inference is done offline. Full privacy policy: [docs/PRIVACY.md](docs/PRIVACY.md).
+全部 AI 推理离线完成。完整隐私政策见 [docs/PRIVACY.md](docs/PRIVACY.md)。/ All AI inference is done offline. Full privacy policy: [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ---
 

@@ -47,3 +47,8 @@ libuvc/src/main/OpenCV-android-sdk/sdk/native/3rdparty/libs/x86_64/
 libuvc/src/main/ncnn-20260526-android-vulkan/x86/
 libuvc/src/main/ncnn-20260526-android-vulkan/x86_64/
 libuvc/src/main/ncnn-20260526-android-vulkan/riscv64/
+
+# 华为应用市场私有材料（仅本地保留，不上传 GitHub）
+docs/HUAWEI_APPGALLERY_RELEASE.md
+docs/store/
+docs/oauth_credentials.local.md

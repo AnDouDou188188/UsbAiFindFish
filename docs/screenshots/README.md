@@ -10,5 +10,3 @@
 
 - 04_usb_fish_detect.jpg — USB 探鱼摄像头画面 + 鱼种识别
 - 05_usb_record.jpg — 录像/相册留存界面
-
-商店（华为 AGC）用 1080×1920 模糊填充版见 `docs/store/screenshots/`，与上述文件一一对应。
