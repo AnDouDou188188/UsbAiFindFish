@@ -1415,9 +1415,29 @@ void UVCPreview::do_capture_surface(JNIEnv *env) {
     EXIT();
 }
 
+// ★ 对齐鸿蒙管线级变焦：录像/预览数据回调帧(YUYV)在转换前应用中心裁剪+缩放。
+//   原实现变焦只作用在 copyToSurface 的预览帧上，回调帧(do_capture_callback → Java
+//   onFrame(NV21) → H264 编码)仍是广角画面，导致“预览变焦了、成片没变焦”。
+static void apply_zoom_yuyv(uvc_frame_t *frame) {
+    float zoom = g_zoom_scale.load();
+    if (zoom <= 1.001f || !frame || !frame->data) return;
+    int W = frame->width, H = frame->height;
+    if (W < 32 || H < 16) return;
+    // YUYV 宏像素(2 字节一组)：裁剪宽与水平起点必须偶数对齐，否则 UV 错位串色
+    int cropW = std::max(16, std::min(W, (int) (W / zoom))) & ~1;
+    int cropH = std::max(8, std::min(H, (int) (H / zoom)));
+    int x = ((W - cropW) / 2) & ~1, y = (H - cropH) / 2;
+    static thread_local cv::Mat zoomYuyv;
+    cv::Mat yuyv(H, W, CV_8UC2, frame->data);
+    cv::resize(yuyv(cv::Rect(x, y, cropW, cropH)), zoomYuyv, cv::Size(W, H), 0, 0, cv::INTER_LINEAR);
+    memcpy(frame->data, zoomYuyv.data, (size_t) W * H * 2);
+}
+
 void UVCPreview::do_capture_callback(JNIEnv *env, uvc_frame_t *frame) {
     ENTER();
     if (LIKELY(frame)) {
+        // ★ 先应用变焦再转 NV21/RGBX：编码帧（录像成片）与预览画面保持一致
+        apply_zoom_yuyv(frame);
         uvc_frame_t *callback_frame = frame;
         if (mFrameCallbackObj) {
             if (mFrameCallbackFunc) {

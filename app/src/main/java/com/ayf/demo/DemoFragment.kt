@@ -105,6 +105,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     private var mPhoneCapture: PhoneCameraCaptureHelper? = null
 
+    // ★ 对齐鸿蒙变焦：双指捏合手势（起点倍率 × 手势比例）+ 共享的缩放手势识别器
+    private var mPinchStartZoom = 1.0f
+    // ★ 当前实际生效的变焦倍率（捏合/滑条统一入口写入，手势结束据此持久化）
+    private var mCurrentZoom = 1.0f
+    private var mScaleDetector: android.view.ScaleGestureDetector? = null
+
     private var mPhoneBurstRunning = false
     private var mPhoneBurstCount = 0
     private var mPhoneBurstRunnable: Runnable? = null
@@ -405,6 +411,34 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         )
 
 
+        // ★ 对齐鸿蒙：预览区双指捏合变焦（USB=native 管线中心裁剪，手机=Camera2 硬件裁剪）
+        //   ScaleGestureDetector 需挂在预览容器上；单指事件不消费，不影响其他交互
+        val scaleDetector = android.view.ScaleGestureDetector(
+            requireContext(),
+            object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: android.view.ScaleGestureDetector): Boolean {
+                    // 手势起点记录当前生效倍率（与滑条/上次会话一致）
+                    mPinchStartZoom = mCurrentZoom.coerceIn(1.0f, currentZoomMax())
+                    return true
+                }
+                override fun onScale(detector: android.view.ScaleGestureDetector): Boolean {
+                    val target = mPinchStartZoom * detector.scaleFactor
+                    applyZoom(target, persist = false)
+                    return true
+                }
+                override fun onScaleEnd(detector: android.view.ScaleGestureDetector) {
+                    // 手势结束持久化最终倍率（对齐鸿蒙：捏合结束保存设置）
+                    applyZoom(mCurrentZoom, persist = true)
+                }
+            })
+        mScaleDetector = scaleDetector
+        mViewBinding.cameraViewContainer.setOnTouchListener { _, event ->
+            // 全部事件交给手势识别器（单指无副作用），返回 false 保持事件继续下发，
+            // 确保双指松开时 onScaleEnd 能正常收尾
+            scaleDetector.onTouchEvent(event)
+            false
+        }
+
         showLoading("")
     }
     /**
@@ -688,22 +722,21 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         updateStatusHud()
 
+        // ★ 对齐鸿蒙：USB 源变焦上限默认 4x（与鸿蒙 USB 分支一致）
+        mViewBinding.brightnessSb.setMax(4f)
         mViewBinding.brightnessSb.setOnSeekChangeListener(object : OnSeekChangeListener {
             override fun onSeeking(seekParams: SeekParams) {
-                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekParams.progressFloat)
+                applyZoom(seekParams.progressFloat, persist = false)
             }
-            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {
-                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekBar.getProgressFloat())
-            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
             override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
-                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekBar.getProgressFloat())
-                settingsPrefs.edit().putFloat(KEY_ZOOM_SCALE, seekBar.getProgressFloat()).apply()
+                applyZoom(seekBar.getProgressFloat(), persist = true)
             }
         })
 
         val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
-        mViewBinding.brightnessSb.setProgress(lastZoom)
-        (getCurrentCamera() as? CameraUVC)?.setZoomScale(lastZoom)
+        // setProgress 会触发 onSeeking → applyZoom，变焦恢复统一走同一入口
+        mViewBinding.brightnessSb.setProgress(lastZoom.coerceIn(1.0f, 4f))
 
         updateAllButtonUI()
         ensureYoloLoaded()
@@ -917,6 +950,40 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             ?: settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL)
             ?: DEFAULT_MODEL
         return model.removeSuffix("_640").removeSuffix("_320")
+    }
+
+    /**
+     * 当前源的变焦上限（对齐鸿蒙）：
+     * USB 摄像头无参数默认 4x；手机按 Camera2 设备能力（SCALER_AVAILABLE_MAX_DIGITAL_ZOOM）。
+     */
+    private fun currentZoomMax(): Float {
+        return if (mSource == CameraSource.USB) 4.0f
+        else (mPhoneCamera?.getMaxZoom() ?: 4.0f).coerceIn(1.0f, 10.0f)
+    }
+
+    /**
+     * 应用变焦（对齐鸿蒙路由）：
+     * USB 走原生管线中心裁剪（预览/拍照/录像/识别全部生效）；
+     * 手机走 Camera2 SCALER_CROP_REGION 硬件裁剪；并同步底部滑条。
+     *
+     * @param scale 目标倍率（超出上限自动钳制）
+     * @param persist true=写入设置（拖动/捏合结束时）
+     */
+    private fun applyZoom(scale: Float, persist: Boolean) {
+        val v = scale.coerceIn(1.0f, currentZoomMax())
+        mCurrentZoom = v
+        if (mSource == CameraSource.USB) {
+            (getCurrentCamera() as? CameraUVC)?.setZoomScale(v)
+        } else {
+            mPhoneCamera?.setZoom(v)
+            mPhoneCapture?.setZoom(v)
+        }
+        if (isViewAlive()) {
+            val sb = mViewBinding.brightnessSb
+            // 同步滑条（setProgress 会回调 onSeeking → applyZoom，但同值判定后不会死循环）
+            if (kotlin.math.abs(sb.getProgressFloat() - v) > 0.001f) sb.setProgress(v)
+        }
+        if (persist) settingsPrefs.edit().putFloat(KEY_ZOOM_SCALE, v).apply()
     }
 
 
@@ -1133,22 +1200,22 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 }
 
                 if (isViewAlive()) {
+                    // ★ 对齐鸿蒙：手机源变焦上限按设备硬件能力（SCALER_AVAILABLE_MAX_DIGITAL_ZOOM）
+                    mViewBinding.brightnessSb.setMax(c.getMaxZoom())
                     mViewBinding.brightnessSb.setOnSeekChangeListener(object : OnSeekChangeListener {
                         override fun onSeeking(seekParams: SeekParams) {
-                            mPhoneCapture?.setZoom(seekParams.progressFloat)
+                            applyZoom(seekParams.progressFloat, persist = false)
                         }
-                        override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {
-                            mPhoneCapture?.setZoom(seekBar.getProgressFloat())
-                        }
+                        override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
                         override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
-                            mPhoneCapture?.setZoom(seekBar.getProgressFloat())
-                            settingsPrefs.edit()
-                                .putFloat(KEY_ZOOM_SCALE, seekBar.getProgressFloat()).apply()
+                            applyZoom(seekBar.getProgressFloat(), persist = true)
                         }
                     })
                     val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
-                    mViewBinding.brightnessSb.setProgress(lastZoom)
-                    mPhoneCapture?.setZoom(lastZoom)
+                    // setProgress 会触发 onSeeking → applyZoom
+                    mViewBinding.brightnessSb.setProgress(lastZoom.coerceIn(1.0f, c.getMaxZoom()))
+                    // ★ 会话就绪后立即恢复变焦（对齐鸿蒙：切换摄像头/重开不丢倍率）
+                    mPhoneCamera?.setZoom(lastZoom)
 
                     showTip("已打开")
                 }

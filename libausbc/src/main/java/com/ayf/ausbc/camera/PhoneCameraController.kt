@@ -3,6 +3,7 @@ package com.ayf.ausbc.camera
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -65,6 +66,16 @@ class PhoneCameraController(
     // ★ 动态分配的 RGBA buffer
     private var rgbaBuf: ByteBuffer = ByteBuffer.allocateDirect(DETECT_W * DETECT_H * 4)
 
+    // ★ 对齐鸿蒙变焦：硬件裁剪变焦（SCALER_CROP_REGION），
+    //   预览/拍照/录像/识别帧全部生效（取代原 TextureView.setTransform 视觉缩放）
+    @Volatile private var zoomRatio = 1.0f
+    // ★ 当前设备支持的最大变焦（SCALER_AVAILABLE_MAX_DIGITAL_ZOOM，通常 4~10）
+    private var maxZoom = 4.0f
+    // 传感器有效像素区域（变焦裁剪坐标系）
+    private var activeArray: Rect? = null
+    // 预览请求模板：变焦时仅更新 SCALER_CROP_REGION 后重新下发
+    private var requestBuilder: CaptureRequest.Builder? = null
+
     var onCameraOpened: (() -> Unit)? = null
     var onCameraClosed: (() -> Unit)? = null
     var onError: ((String) -> Unit)? = null
@@ -123,7 +134,11 @@ class PhoneCameraController(
             val chars = mgr.getCameraCharacteristics(camId)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
             val previewSize = choosePreviewSize(map.getOutputSizes(SurfaceTexture::class.java)!!)
-            Logger.i(TAG, "open gen=$myGen retry=$retry preview=$previewSize front=$isFront")
+            // ★ 对齐鸿蒙：变焦上限按设备能力（USB 宏默认 4x，手机读系统范围）
+            activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+            maxZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4.0f)
+                .coerceIn(1.0f, 10.0f)
+            Logger.i(TAG, "open gen=$myGen retry=$retry preview=$previewSize front=$isFront maxZoom=$maxZoom")
 
             bgThread = HandlerThread("PhoneCamBG-$myGen").also { it.start() }
             bgHandler = Handler(bgThread!!.looper)
@@ -171,6 +186,7 @@ class PhoneCameraController(
                 addTarget(previewSurface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
             }
+            requestBuilder = req
             camera.createCaptureSession(
                 listOf(previewSurface),
                 object : CameraCaptureSession.StateCallback() {
@@ -183,6 +199,8 @@ class PhoneCameraController(
                         try {
                             s.setRepeatingRequest(req.build(), null, bgHandler)
                             isPreviewing = true
+                            // ★ 恢复上次变焦（对齐鸿蒙：切换摄像头/重开后变焦倍率不丢）
+                            applyZoom()
                             mainHandler.post {
                                 if (myGen != generation) return@post
                                 startSampling()
@@ -208,6 +226,38 @@ class PhoneCameraController(
         mainHandler.post { onError?.invoke(msg) }
     }
 
+    // ================================================================
+    // 变焦（对齐鸿蒙：硬件裁剪，预览/拍照/录像/识别全部生效）
+    // ================================================================
+    /**
+     * 设置变焦倍率（硬件裁剪变焦，1.0x ~ 设备上限）。
+     * 仅修改 SCALER_CROP_REGION 并重新下发预览请求，不重建会话。
+     *
+     * @param scale 目标倍率（超出范围自动钳制）
+     */
+    fun setZoom(scale: Float) {
+        zoomRatio = scale.coerceIn(1.0f, maxZoom)
+        applyZoom()
+    }
+
+    /** 获取当前设备支持的最大变焦倍率（供滑条/捏合手势上限使用） */
+    fun getMaxZoom(): Float = maxZoom
+
+    /** 将当前变焦倍率应用到预览请求（中心裁剪，坐标系为传感器有效区域） */
+    private fun applyZoom() {
+        val req = requestBuilder ?: return
+        val s = session ?: return
+        val aa = activeArray ?: return
+        try {
+            val w = (aa.width() / zoomRatio).toInt().coerceAtLeast(1)
+            val h = (aa.height() / zoomRatio).toInt().coerceAtLeast(1)
+            val left = (aa.exactCenterX().toInt() - w / 2).coerceIn(aa.left, aa.right - w)
+            val top = (aa.exactCenterY().toInt() - h / 2).coerceIn(aa.top, aa.bottom - h)
+            req.set(CaptureRequest.SCALER_CROP_REGION, Rect(left, top, left + w, top + h))
+            s.setRepeatingRequest(req.build(), null, bgHandler)
+        } catch (_: Throwable) {}
+    }
+
     fun close() {
         // ★ 递增 generation，让所有在途回调失效
         generation++
@@ -217,6 +267,7 @@ class PhoneCameraController(
         try { cameraDevice?.close() } catch (_: Throwable) {}
         session = null
         cameraDevice = null
+        requestBuilder = null
         isPreviewing = false
 
         // ★ 关键：等待后台线程真正退出，否则下次 open 会 Broken pipe

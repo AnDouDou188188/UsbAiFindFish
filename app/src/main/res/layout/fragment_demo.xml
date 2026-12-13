@@ -225,6 +225,7 @@
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 
+    <!-- 变焦滑条：USB 源对齐鸿蒙默认 4x；手机源打开后按设备能力动态 setMax -->
     <com.warkiz.widget.IndicatorSeekBar
         android:id="@+id/brightnessSb"
         android:layout_width="match_parent"
@@ -235,14 +236,13 @@
         app:layout_constraintBottom_toTopOf="@+id/controlPanelLayout"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:isb_max="3"
+        app:isb_max="4"
         app:isb_min="1"
         app:isb_progress="1"
         app:isb_progress_value_float="true"
-        app:isb_tick_texts_array="@array/last_next_length_2"
+        app:isb_seek_smoothly="true"
         app:isb_tick_texts_color="@color/color_gray"
         app:isb_show_indicator="circular_bubble"
-        app:isb_tick_texts_typeface="serif"
         app:isb_thumb_drawable="@drawable/selector_thumb_ripple_drawable"
         app:isb_thumb_size="20dp" />
 

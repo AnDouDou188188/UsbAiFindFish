@@ -3,7 +3,6 @@ package com.ayf.demo
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.os.Build
 import android.provider.MediaStore
 import android.view.TextureView
@@ -31,13 +30,14 @@ class PhoneCameraCaptureHelper(private val context: Context) {
     // 生命周期
     // ================================================================
     /**
-     * 绑定预览 TextureView。若之前设置过变焦，重新挂载后立即恢复缩放。
+     * 绑定预览 TextureView。
+     * 变焦恢复由 DemoFragment 在相机打开后统一执行（PhoneCameraController.setZoom），
+     * 此处不再做 TextureView 视觉缩放。
      *
      * @param textureView 手机相机预览控件
      */
     fun attach(textureView: TextureView) {
         mTextureView = textureView
-        if (mCurrentZoom > 1.001f) setZoom(mCurrentZoom)
     }
 
     /** 解绑预览 TextureView，避免持有已销毁视图造成内存泄漏 */
@@ -78,25 +78,18 @@ class PhoneCameraCaptureHelper(private val context: Context) {
     fun saveBitmapPublic(bitmap: Bitmap): String? = saveBitmapToGallery(bitmap)
 
     // ================================================================
-    // 数字变焦
+    // 变焦
     // ================================================================
     /**
-     * 设置数字变焦倍率（1.0x ~ 5.0x），通过 TextureView 中心点缩放实现，
-     * 只影响预览显示，不改变实际采集分辨率。
+     * 记录当前变焦倍率（仅供状态同步）。
+     * 对齐鸿蒙版：真实变焦由 PhoneCameraController 的 Camera2 SCALER_CROP_REGION
+     * 硬件裁剪执行——预览/拍照/录像/识别帧全部生效；
+     * 原实现用 TextureView.setTransform 仅做视觉缩放，照片/录像抓帧不含变焦，已移除。
      *
      * @param scale 目标倍率（超出范围会自动钳制）
      */
     fun setZoom(scale: Float) {
-        val s = scale.coerceIn(1.0f, 5.0f)
-        mCurrentZoom = s
-        val tv = mTextureView ?: return
-        try {
-            val m = Matrix()
-            m.setScale(s, s, tv.width / 2f, tv.height / 2f)
-            tv.setTransform(m)
-        } catch (e: Throwable) {
-            Logger.e(TAG, "setZoom failed", e)
-        }
+        mCurrentZoom = scale.coerceIn(1.0f, 10.0f)
     }
 
     /** 获取当前数字变焦倍率 */
