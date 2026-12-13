@@ -580,20 +580,12 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         /**
          * Add render effect.There is only one setting in the same category
          * <p>
-         * The default effects:
-         * @see [com.ayf.ausbc.render.effect.EffectBlackWhite]
-         * @see [com.ayf.ausbc.render.effect.EffectZoom]
-         * @see [com.ayf.ausbc.render.effect.EffectSoul]
-         * <p>
-         * Of course, you can also realize a custom effect by extending from [AbstractEffect]
+         * You can realize a custom effect by extending from [AbstractEffect]
          *
          * @param effect a effect
          */
         fun addRenderEffect(effect: AbstractEffect) {
             mRenderManager?.addRenderEffect(effect)
-        }
-        fun addZoomEffect(effect: AbstractEffect) {
-            mRenderManager?.zoomCamera(effect)
         }
 
         /**

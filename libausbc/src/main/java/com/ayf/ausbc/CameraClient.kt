@@ -249,12 +249,7 @@ class CameraClient internal constructor(builder: Builder) : IPreviewDataCallBack
     /**
      * Add render effect.There is only one setting in the same category
      * <p>
-     * The default effects:
-     * @see [com.ayf.ausbc.render.effect.EffectBlackWhite]
-     * @see [com.ayf.ausbc.render.effect.EffectZoom]
-     * @see [com.ayf.ausbc.render.effect.EffectSoul]
-     * <p>
-     * Of course, you can also realize a custom effect by extending from [AbstractEffect]
+     * You can realize a custom effect by extending from [AbstractEffect]
      *
      * @param effect a effect
      */
@@ -667,8 +662,7 @@ class CameraClient internal constructor(builder: Builder) : IPreviewDataCallBack
         /**
          * Set default effect
          * <p>
-         * @param effect default effect,
-         *  see [com.ayf.ausbc.render.effect.EffectBlackWhite], [com.ayf.ausbc.render.effect.EffectZoom] etc.
+         * @param effect default effect, extending from [AbstractEffect]
          * @return [CameraClient.Builder]
          */
         fun setDefaultEffect(effect: AbstractEffect): Builder {

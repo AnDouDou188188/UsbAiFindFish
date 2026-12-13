@@ -14,7 +14,6 @@ import com.ayf.ausbc.camera.bean.PreviewSize
 import com.ayf.ausbc.callback.*
 import com.ayf.ausbc.camera.CameraUVC
 import com.ayf.ausbc.render.effect.AbstractEffect
-import com.ayf.ausbc.render.effect.EffectBlackWhite
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.SettableFuture

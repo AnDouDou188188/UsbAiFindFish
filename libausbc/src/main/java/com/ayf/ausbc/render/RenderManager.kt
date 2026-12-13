@@ -27,9 +27,6 @@ import com.ayf.ausbc.callback.ICaptureCallBack
 import com.ayf.ausbc.callback.IPreviewDataCallBack
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.render.effect.AbstractEffect
-import com.ayf.ausbc.render.effect.EffectZoomOne
-import com.ayf.ausbc.render.effect.EffectZoomTwo
-import com.ayf.ausbc.render.effect.bean.CameraEffect
 import com.ayf.ausbc.render.internal.*
 import com.ayf.ausbc.utils.*
 import com.ayf.ausbc.utils.bus.BusKey
@@ -194,15 +191,6 @@ class RenderManager(
                     Logger.i(TAG, "add effect, name = ${effect.javaClass.simpleName}, size = ${mEffectList.size}")
                 }
             }
-            //测试放大
-            MSG_GL_ZOOM_EFFECT -> {
-                (msg.obj as? AbstractEffect)?.let { effect->
-                    effect.initGLES()
-                    effect.setSize(mWidth, mHeight)
-                    effect.setScaleSize(1.5f)
-                  }
-            }
-
             MSG_GL_REMOVE_EFFECT -> {
                 (msg.obj as? AbstractEffect)?.let {
                     if (! mEffectList.contains(it)) {
@@ -336,10 +324,6 @@ class RenderManager(
         mRenderHandler?.obtainMessage(MSG_GL_ADD_EFFECT, effect)?.sendToTarget()
     }
 
-    fun zoomCamera(effect: AbstractEffect?) {
-
-        mRenderHandler?.obtainMessage(MSG_GL_ZOOM_EFFECT, effect)?.sendToTarget()
-    }
     /**
      * Remove render effect
      *
@@ -540,7 +524,6 @@ class RenderManager(
         private const val MSG_GL_SAVE_IMAGE = 0x08
         private const val MSG_GL_ROUTE_ANGLE = 0x09
 
-        private const val MSG_GL_ZOOM_EFFECT = 0x10
         // codec
         private const val MSG_GL_RENDER_CODEC_INIT = 0x11
         private const val MSG_GL_RENDER_CODEC_CHANGED_SIZE = 0x12

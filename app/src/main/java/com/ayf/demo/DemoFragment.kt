@@ -50,11 +50,6 @@ import com.ayf.ausbc.callback.IPlayCallBack
 import com.ayf.ausbc.camera.CameraUVC
 import com.ayf.ausbc.camera.ImageSequenceToMp4Encoder
 import com.ayf.ausbc.camera.PhoneCameraController
-import com.ayf.ausbc.render.effect.EffectBlackWhite
-import com.ayf.ausbc.render.effect.EffectSoul
-import com.ayf.ausbc.render.effect.EffectZoomOne
-import com.ayf.ausbc.render.effect.EffectZoomTwo
-import com.ayf.ausbc.render.effect.bean.CameraEffect
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.MediaUtils
@@ -68,11 +63,8 @@ import com.ayf.ausbc.widget.DetectionOverlayView
 import com.ayf.ausbc.widget.IAspectRatio
 import com.ayf.ausbc.widget.PreviewImageView
 import com.ayf.ausbc.widget.TipView
-import com.ayf.demo.EffectListDialog.Companion.KEY_ANIMATION
-import com.ayf.demo.EffectListDialog.Companion.KEY_FILTER
 import com.ayf.demo.databinding.FragmentDemoBinding
 import com.ayf.uvc.UVCCamera
-import com.ayf.utils.MMKVUtils
 import com.ayf.utils.imageloader.ILoader
 import com.ayf.utils.imageloader.ImageLoaders
 import com.warkiz.widget.IndicatorSeekBar
@@ -138,6 +130,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mRecSeconds = 0
     private var mRecMinute = 0
     private var mRecHours = 0
+    // ★ 水平旋转状态：当前已应用的角度索引（0=0°,1=90°,2=180°,3=270°），持久化在设置数据中
     private var mRateCnt = 0
 
     private val mDetectHandler = Handler(Looper.getMainLooper())
@@ -219,34 +212,6 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA to R.id.mutilBtn,
         CaptureMediaView.CaptureMode.MODE_ROUTE_CAMERA to R.id.routeCameraBtn
     )
-
-    /**
-     * 构建滤镜/动画特效列表（供特效选择弹窗展示）。
-     * 每一项包含特效实例、封面图与适用于 GL 渲染的缩放系数。
-     */
-    private fun buildEffectDataList(): ArrayList<CameraEffect> {
-        val act = activity ?: return arrayListOf()
-        return arrayListOf(
-            CameraEffect.NONE_FILTER,
-            CameraEffect(
-                EffectBlackWhite.ID, "黑白", CameraEffect.CLASSIFY_ID_FILTER,
-                effect = EffectBlackWhite(act), coverResId = R.mipmap.filter0, scale = 1f
-            ),
-            CameraEffect.NONE_ANIMATION,
-            CameraEffect(
-                EffectZoomOne.ID, "放大1.5倍", CameraEffect.CLASSIFY_ID_ANIMATION,
-                effect = EffectZoomOne(act), coverResId = R.mipmap.filter2, scale = 1.5f
-            ),
-            CameraEffect(
-                EffectZoomTwo.ID, "放大2倍", CameraEffect.CLASSIFY_ID_ANIMATION,
-                effect = EffectZoomTwo(act), coverResId = R.mipmap.filter2, scale = 2f
-            ),
-            CameraEffect(
-                EffectSoul.ID, "颤抖", CameraEffect.CLASSIFY_ID_ANIMATION,
-                effect = EffectSoul(act), coverResId = R.mipmap.filter1, scale = 1f
-            ),
-        )
-    }
 
     private val mTakePictureTipView: TipView by lazy {
         mViewBinding.takePictureTipViewStub.inflate() as TipView
@@ -548,7 +513,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
-     * GL 渲染环境就绪回调：初始化 HUD 透明度、恢复特效与识别状态。
+     * GL 渲染环境就绪回调：非 USB 源延迟重开相机，并恢复 HUD 就绪提示。
      * 注意：必须在 EGL 初始化成功后才能操作 RenderManager。
      */
     private fun onRenderReady() {
@@ -563,47 +528,6 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             if (hud.message.isNullOrEmpty() || hud.message?.contains("加载中") == true) {
                 hud.messageColor = COLOR_NEUTRAL
                 hud.message = "${camTag()} 就绪"
-            }
-        }
-
-        val effectList = buildEffectDataList()
-        getDefaultEffect()?.apply {
-            when (getClassifyId()) {
-                CameraEffect.CLASSIFY_ID_FILTER -> {
-                    val animId = MMKVUtils.getInt(KEY_ANIMATION, -99)
-                    if (animId != -99) {
-                        effectList.find { it.id == animId }?.also {
-                            if (it.effect != null) addRenderEffect(it.effect!!)
-                        }
-                    }
-                    val filterId = MMKVUtils.getInt(KEY_FILTER, -99)
-                    if (filterId != -99) {
-                        removeRenderEffect(this)
-                        effectList.find { it.id == filterId }?.also {
-                            if (it.effect != null) addRenderEffect(it.effect!!)
-                        }
-                        return@apply
-                    }
-                    MMKVUtils.set(KEY_FILTER, getId())
-                }
-                CameraEffect.CLASSIFY_ID_ANIMATION -> {
-                    val filterId = MMKVUtils.getInt(KEY_FILTER, -99)
-                    if (filterId != -99) {
-                        effectList.find { it.id == filterId }?.also {
-                            if (it.effect != null) addRenderEffect(it.effect!!)
-                        }
-                    }
-                    val animId = MMKVUtils.getInt(KEY_ANIMATION, -99)
-                    if (animId != -99) {
-                        removeRenderEffect(this)
-                        effectList.find { it.id == animId }?.also {
-                            if (it.effect != null) addRenderEffect(it.effect!!)
-                        }
-                        return@apply
-                    }
-                    MMKVUtils.set(KEY_ANIMATION, getId())
-                }
-                else -> throw IllegalStateException("Unsupported classify")
             }
         }
     }
@@ -742,6 +666,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         ensureYoloLoaded()
         startDetectionLoop()
         showTip(safeString(R.string.openedsuccess, "已打开"))
+
+        // ★ 恢复水平旋转：USB 相机每次打开时 RenderManager 的旋转会被重置为默认值，
+        //   这里按已保存的角度索引在渲染稳定后重新应用，保证重启/重连后画面方向不乱
+        if (mSource == CameraSource.USB) {
+            mMainHandler.postDelayed({
+                if (isAdded && !isDetached) {
+                    (getCurrentCamera() as? CameraUVC)?.setRotateType(angleToRotateType(mRateCnt))
+                }
+            }, ROTATE_RESTORE_DELAY_MS)
+        }
     }
 
     /**
@@ -1431,31 +1365,38 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
-     * “水平”按钮动作：USB 源下循环切换画面旋转 0/90/180/270 度。
+     * “水平”按钮动作：循环切换画面旋转（0° → 90° → 180° → 270°）。
+     * mRateCnt 表示“当前已应用的角度索引”，切换后持久化，重启/重开相机时按设置恢复。
      */
     private fun routeCameraAction() {
-        if (mRateCnt > 3) mRateCnt = 0
+        // ★ 先推进索引再应用：修正原实现“先应用后自增”导致按钮文字与画面差 90° 的问题
+        mRateCnt = (mRateCnt + 1) % 4
+        val angle = mRateCnt * 90
 
         if (mSource == CameraSource.USB) {
-            when (mRateCnt) {
-                0 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_0)
-                1 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_90)
-                2 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_180)
-                3 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_270)
-            }
+            (getCurrentCamera() as? CameraUVC)?.setRotateType(angleToRotateType(mRateCnt))
         } else {
-            applyPhoneRotation(mRateCnt * 90)
+            applyPhoneRotation(angle)
         }
 
-        mRateCnt++
+        // ★ 持久化旋转状态：与 loadAllSettings 的恢复配对，保证重启后画面方向不乱
+        settingsPrefs.edit().putInt(KEY_ROUTE_CNT, mRateCnt).apply()
         updateRouteButtonUI()
     }
 
-    /** 刷新“水平”按钮的选中态与旋转角度提示 */
+    /** 角度索引（0..3）→ USB 渲染旋转类型（0°/90°/180°/270°） */
+    private fun angleToRotateType(index: Int): RotateType = when (index % 4) {
+        1 -> RotateType.ANGLE_90
+        2 -> RotateType.ANGLE_180
+        3 -> RotateType.ANGLE_270
+        else -> RotateType.ANGLE_0
+    }
+
+    /** 刷新“水平”按钮的旋转角度提示（按当前已应用的角度索引显示） */
     private fun updateRouteButtonUI() {
         if (!isViewAlive()) return
         val btn = mViewBinding.routeCameraBtn
-        val angle = when (mRateCnt % 4) { 0 -> 0; 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
+        val angle = (mRateCnt % 4) * 90
         btn.text = when (angle) {
             0 -> "水平"; 90 -> "竖直"; 180 -> "倒转"; 270 -> "反向"; else -> "水平"
         }
@@ -1470,7 +1411,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun updateCaptureViewUI(depthCmIn: Float? = null, motionLevelIn: Float? = null) {
         if (!isViewAlive()) return
-        val angle = when (mRateCnt % 4) { 0 -> 0; 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
+        val angle = (mRateCnt % 4) * 90
         mViewBinding.captureBtn.setRouteAngle(angle)
         // ★ 轮询路径已拿到 snapshot 时不再重复调 JNI（applyDetections 每 250ms 一次）
         val depthCm = depthCmIn ?: try { UVCCamera.getDepthCm() } catch (_: Throwable) { 0f }
@@ -2077,6 +2018,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mMotionEnabled = settingsPrefs.getBoolean(KEY_MOTION_ENABLED, false)
         mDepthEnabled = settingsPrefs.getBoolean(KEY_DEPTH_ENABLED, false)
         mAutoRecordEnabled = settingsPrefs.getBoolean(KEY_AUTO_RECORD_ENABLED, false)
+        // ★ 恢复水平旋转索引（0..3 对应 0°/90°/180°/270°），与 routeCameraAction 的持久化配对；
+        //   兼容任意脏数据：取模归一化到 0..3，保证画面与按钮文字一致
+        mRateCnt = ((settingsPrefs.getInt(KEY_ROUTE_CNT, 0) % 4) + 4) % 4
     }
 
     /** 持久化勾选的识别类别列表（逗号分隔） */
@@ -2736,34 +2680,6 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         })
     }
 
-    /** 打开滤镜/动画特效选择弹窗，选择后即时应用并持久化 */
-    private fun showEffectDialog() {
-        val act = activity ?: return
-        if (!isViewAlive()) return
-        val effectList = buildEffectDataList()
-        EffectListDialog(act).apply {
-            setData(effectList, object : EffectListDialog.OnEffectClickListener {
-                override fun onEffectClick(effect: CameraEffect) {
-                    effectList.find { it.id == effect.id }.also {
-                        if (it == null) {
-                            showTip(safeString(R.string.effectfailed, "特效加载失败"), isError = true)
-                            return@also
-                        }
-                        updateRenderEffect(it.classifyId, it.effect)
-                        // ★ 按特效类型分别持久化（原实现动画分支未写入 MMKV）
-                        val key = if (effect.classifyId == CameraEffect.CLASSIFY_ID_ANIMATION) {
-                            KEY_ANIMATION
-                        } else {
-                            KEY_FILTER
-                        }
-                        MMKVUtils.set(key, effect.id)
-                    }
-                }
-            })
-            show()
-        }
-    }
-
     /**
      * 跳转系统图库。
      * ★ 实测（三星 Android 16）：系统相册对 video content Uri 不注册 ACTION_VIEW，
@@ -3002,6 +2918,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val KEY_DEPTH_ENABLED = "depth_enabled"
         private const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
         private const val KEY_ZOOM_SCALE = "zoom_scale"
+        private const val KEY_ROUTE_CNT = "route_angle_index"
+        // ★ 相机打开后恢复旋转的延迟（等待 RenderManager 重置完成后重新应用）
+        private const val ROTATE_RESTORE_DELAY_MS = 300L
         private const val KEY_CAMERA_SOURCE = "camera_source"
         private const val KEY_CURRENT_MODEL = "current_model"
         private const val KEY_INPUT_SIZE = "input_size"

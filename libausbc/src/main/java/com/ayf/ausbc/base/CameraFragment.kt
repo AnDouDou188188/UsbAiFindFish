@@ -327,9 +327,6 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
     protected fun addRenderEffect(effect: AbstractEffect) {
         getCurrentCamera()?.addRenderEffect(effect)
     }
-    protected fun addZoomEffect(effect: AbstractEffect) {
-        getCurrentCamera()?.addZoomEffect(effect)
-    }
     /**
      * Remove render effect
      *

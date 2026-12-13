@@ -10,7 +10,6 @@
     <string name="dialog_contact_title" translatable="false">开发人员</string>
     <string name="dialog_contact_message" translatable="false">18881810008 An\n\n❤ ver: %s</string>
     <string name="devicefailed" translatable="false">获取USB摄像头失败</string>
-    <string name="effectfailed" translatable="false">特效设置失败</string>
     <string name="cameranotworked" translatable="false">尚未插入USB摄像头</string>
     <string name="photo" translatable="false">截图</string>
     <string name="video" translatable="false">识别 ○</string>
@@ -18,8 +17,6 @@
     <string name="audio" translatable="false">运动 ○</string>
     <string name="multiplex" translatable="false">水深</string>
     <string name="NOUVCCAMERAS" translatable="false">没有USB摄像头</string>
-    <string name="Filter" translatable="false">滤镜</string>
-    <string name="Animation" translatable="false">动画</string>
     <string name="Contract" translatable="false">作者</string>
     <string name="openedsuccess" translatable="false">摄像头连接成功！</string>
     <string name="coledsuccess" translatable="false">摄像头关闭成功</string>
