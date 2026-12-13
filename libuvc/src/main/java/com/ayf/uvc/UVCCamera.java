@@ -124,6 +124,7 @@ public class UVCCamera {
 	public static native boolean   nativeIsDepthEnabled();
 	public static native void      nativeSetDepthMaxCm(float maxCm);
 	public static native float     nativeGetDepthMaxCm();
+	public static native void      nativeSetDepthParams(float weightG, int turbidity);
 	public static native void      nativeClearDetections();
 	public static native boolean   nativeIsWater();
 	public static native float     nativeGetWaterConfidence();
@@ -164,6 +165,7 @@ public class UVCCamera {
 	public static boolean isDepthEnabled()                    { return nativeIsDepthEnabled(); }
 	public static void setDepthMaxCm(float maxCm)             { nativeSetDepthMaxCm(maxCm); }
 	public static float getDepthMaxCm()                       { return nativeGetDepthMaxCm(); }
+	public static void setDepthParams(float weightG, int turbidity) { nativeSetDepthParams(weightG, turbidity); }
 	public static void clearDetections()                      { nativeClearDetections(); }
 	public static boolean isWater()                           { return nativeIsWater(); }
 	public static float getWaterConfidence()                  { return nativeGetWaterConfidence(); }

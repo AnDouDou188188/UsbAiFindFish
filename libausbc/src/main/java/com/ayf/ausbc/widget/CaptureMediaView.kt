@@ -327,7 +327,8 @@ class CaptureMediaView : View {
         when (mCaptureModel) {
             CaptureMode.MODE_CAPTURE_PIC -> {
                 drawShotCenter(canvas)
-                drawLabel(canvas, "拍照", C_SHUTTER)
+                // ★ 中央按钮文字随底部“截图”tab 循环联动：截图模式显示“截图”
+                drawLabel(canvas, "截图", C_SHUTTER)
             }
             CaptureMode.MODE_ROUTE_CAMERA -> {
                 drawRouteCenter(canvas)
@@ -335,7 +336,9 @@ class CaptureMediaView : View {
             }
             CaptureMode.MODE_CAPTURE_VIDEO -> {
                 drawRecognizeCenter(canvas)
-                drawLabel(canvas, "识别",
+                // ★ 中央按钮文字随模式联动：录像模式显示“录像”（原为“识别”），
+                //   与底部“截图”tab 单击循环 截图↔录像 的交互配套
+                drawLabel(canvas, "录像",
                     if (mRecognizeEnabled) C_RECOGNIZE else C_IDLE_DOT)
             }
             CaptureMode.MODE_CAPTURE_AUDIO -> {
@@ -350,7 +353,7 @@ class CaptureMediaView : View {
             }
             else -> {
                 drawShotCenter(canvas)
-                drawLabel(canvas, "拍照", C_SHUTTER)
+                drawLabel(canvas, "截图", C_SHUTTER)
             }
         }
     }

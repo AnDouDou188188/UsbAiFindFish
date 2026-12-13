@@ -16,6 +16,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.hardware.usb.UsbDevice
+import android.media.MediaActionSound
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.GridLayout
+import android.widget.RadioGroup
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.core.view.children
@@ -177,10 +179,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mRecognizeConfidence = 0.05f
     private var mAutoRecordDurationMs = 10_000L
 
-    private val AUTO_RECORD_COOLDOWN_MS = 15_000L
+    // ★ 自动记录触发冷却：从 15s 缩短为 5s——录像过程中本身不会再触发，
+    //   原 15s 与录像时长叠加后两次触发间隔过长（用户反馈）
+    private val AUTO_RECORD_COOLDOWN_MS = 5_000L
     private var mLastAutoRecordTime = 0L
 
     private var mDepthMaxCm = 500f
+    // ★ 水深模型参数（对齐鸿蒙 SetDepthParams）：摄像头重量(g)/浑浊度(0清澈 1微浑 2浑浊)
+    private var mDepthWeightG = 30f
+    private var mDepthTurbidity = 1
+
+    // ★ 拍照快门“咔嚓”音效（MediaActionSound：不依赖系统媒体音量开关）
+    private var mShutterSound: MediaActionSound? = null
 
     private var mAutoRecordTimer: Timer? = null
     private var mAlarmPlayer: MediaPlayer? = null
@@ -378,6 +388,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             if (isViewAlive()) {
                 toggleRecognize()
             }
+        }
+        // ★ HUD YOLO chip 长按 → 识别设置弹窗（对齐鸿蒙 TopHudView 长按交互）
+        mViewBinding.statusHudView.onYoloLongPress = {
+            showRecognizeSettingsDialog()
         }
 
         // ★ HUD 透明度持久化：先绑回调（用户拖动时立即保存），后读上次设置
@@ -891,6 +905,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         hud.currentSourceIndex = mSource.ordinal
         // ★ 始终同步 YOLO 的真实开关状态
         hud.yoloEnabled = mRecognizeEnabled
+        // ★ HUD YOLO chip 显示当前模型名（对齐鸿蒙 realModelName：去分辨率后缀）
+        hud.yoloModelName = currentModelBaseName()
+    }
+
+    /** 当前 YOLO 模型基础名（去掉 _640/_320 后缀，如 yolo26m_640 → yolo26m） */
+    private fun currentModelBaseName(): String {
+        val model = try {
+            UVCCamera.getCurrentModel()?.takeIf { it.isNotEmpty() }
+        } catch (_: Throwable) { null }
+            ?: settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL)
+            ?: DEFAULT_MODEL
+        return model.removeSuffix("_640").removeSuffix("_320")
     }
 
 
@@ -1302,6 +1328,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private fun toggleDepth() {
         mDepthEnabled = !mDepthEnabled
         UVCCamera.setDepthMaxCm(mDepthMaxCm)
+        // ★ 同步水深模型参数（重量/浑浊度）：积分模型按此估算下沉速度
+        UVCCamera.setDepthParams(mDepthWeightG, mDepthTurbidity)
         UVCCamera.setDepthEnabled(mDepthEnabled)
         (getCurrentCamera() as? CameraUVC)?.setDepthMaxCm(mDepthMaxCm)
         (getCurrentCamera() as? CameraUVC)?.setDepthEnabled(mDepthEnabled)
@@ -1488,6 +1516,17 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         } catch (_: Throwable) {
         } finally { mAlarmPlayer = null }
+    }
+
+    /** 播放拍照“咔嚓”快门音效（首次调用时懒加载） */
+    private fun playShutter() {
+        try {
+            val sound = mShutterSound ?: MediaActionSound().also {
+                it.load(MediaActionSound.SHUTTER_CLICK)
+                mShutterSound = it
+            }
+            sound.play(MediaActionSound.SHUTTER_CLICK)
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -1867,6 +1906,74 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
+     * 打开"水深模型参数"弹窗：浑浊度三档 + 摄像头重量滑条（实时生效并持久化）。
+     * 参数作用于 native 入水→触底积分模型：越重下沉越快，浑水阻力大下沉越慢。
+     */
+    private fun showDepthSettingsDialog() {
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_depth_settings, null)
+        val group = view.findViewById<RadioGroup>(R.id.turbidityGroup)
+        val weightBar = view.findViewById<IndicatorSeekBar>(R.id.depthWeightSeekBar)
+        val weightTv = view.findViewById<TextView>(R.id.depthWeightValueTv)
+
+        // 回显当前浑浊度档位（0清澈/1微浑/2浑浊）
+        when (mDepthTurbidity) {
+            0 -> group.check(R.id.turbClearRb)
+            2 -> group.check(R.id.turbMuddyRb)
+            else -> group.check(R.id.turbSlightRb)
+        }
+        group.setOnCheckedChangeListener { _, checkedId ->
+            mDepthTurbidity = when (checkedId) {
+                R.id.turbClearRb -> 0
+                R.id.turbMuddyRb -> 2
+                else -> 1
+            }
+            applyDepthParams()
+        }
+
+        weightBar.setMin(5f); weightBar.setMax(200f)
+        val initG = mDepthWeightG.toInt().coerceIn(5, 200).toFloat()
+        weightBar.setProgress(initG)
+        weightTv.text = "摄像头重量: ${initG.toInt()} g"
+
+        weightBar.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                mDepthWeightG = seekParams.progress.toFloat()
+                weightTv.text = "摄像头重量: ${seekParams.progress} g"
+                applyDepthParams()
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                showTip("水深参数已更新：${seekBar.progress}g ${depthTurbidityLabel(mDepthTurbidity)}")
+            }
+        })
+
+        AlertDialog.Builder(ctx)
+            .setTitle("水深模型参数")
+            .setView(view)
+            .setPositiveButton("完成", null)
+            .show()
+    }
+
+    /** 浑浊度档位显示文案 */
+    private fun depthTurbidityLabel(t: Int): String = when (t) {
+        0 -> "清澈"
+        2 -> "浑浊"
+        else -> "微浑"
+    }
+
+    /** 应用水深模型参数到 native 并持久化 */
+    private fun applyDepthParams() {
+        try { UVCCamera.setDepthParams(mDepthWeightG, mDepthTurbidity) } catch (_: Throwable) {}
+        settingsPrefs.edit()
+            .putFloat(KEY_DEPTH_WEIGHT_G, mDepthWeightG)
+            .putInt(KEY_DEPTH_TURBIDITY, mDepthTurbidity)
+            .apply()
+    }
+
+    /**
      * 从本地设置（SharedPreferences）恢复全部开关/参数/摄像头源/模型等状态。
      * 在 initData 阶段调用，保证重启后行为一致。
      */
@@ -1895,6 +2002,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
 
         mAutoRecordDurationMs = settingsPrefs.getLong(KEY_AUTO_RECORD_DURATION_MS, 10_000L)
+        // ★ 水深模型参数：启动即同步到 native（开启水深前先就位）
+        mDepthWeightG = settingsPrefs.getFloat(KEY_DEPTH_WEIGHT_G, 30f)
+        mDepthTurbidity = settingsPrefs.getInt(KEY_DEPTH_TURBIDITY, 1)
+        try { UVCCamera.setDepthParams(mDepthWeightG, mDepthTurbidity) } catch (_: Throwable) {}
         mRecognizeEnabled = settingsPrefs.getBoolean(KEY_RECOGNIZE_ENABLED, true)
         mMotionEnabled = settingsPrefs.getBoolean(KEY_MOTION_ENABLED, false)
         mDepthEnabled = settingsPrefs.getBoolean(KEY_DEPTH_ENABLED, false)
@@ -1937,10 +2048,20 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     /** 绑定底部模式切换栏（拍照/水平/录像/水深/录音）的点击事件 */
     private fun switchLayoutClick() {
+        // ★ "截图"tab 单击循环切换：第 1 次=截图模式，第 2 次=录像模式，如此循环；
+        //   中央按钮文字随模式联动（截图/录像），识别开关状态不受影响
         mViewBinding.takePictureModeTv.setOnClickListener {
-            mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+            mCameraMode = if (mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC) {
+                CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+            } else {
+                CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+            }
             mViewBinding.captureBtn.setCaptureMode(mCameraMode)
             updateCameraModeSwitchUI()
+            showTip(
+                if (mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO) "录像模式"
+                else "截图模式"
+            )
         }
         mViewBinding.routeCameraBtn.setOnClickListener {
             mCameraMode = CaptureMediaView.CaptureMode.MODE_ROUTE_CAMERA
@@ -1964,6 +2085,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             mViewBinding.captureBtn.setCaptureMode(mCameraMode)
             toggleDepth()
             updateCameraModeSwitchUI()
+        }
+        // ★ 长按「水深」按钮：打开水深模型参数设置（重量/浑浊度）
+        mViewBinding.mutilBtn.setOnLongClickListener {
+            showDepthSettingsDialog()
+            true
         }
         mViewBinding.recordAudioModeTv.setOnClickListener {
             mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO
@@ -2057,6 +2183,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             showTip("预览未就绪", isError = true); return
         }
         if (!isViewAlive()) return
+        // ★ 拍照“咔嚓”快门音效（USB/手机源一致）
+        playShutter()
         mTakePictureTipView.show("", 100)
         val bitmap = composePhonePhoto(tv)
         if (bitmap == null) {
@@ -2479,6 +2607,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     /** 拍照：抓取一帧保存到相册，并刷新缩略图/提示 */
     private fun captureImage() {
+        // ★ 拍照“咔嚓”快门音效（USB/手机源一致）
+        playShutter()
         captureImage(object : ICaptureCallBack {
             override fun onBegin() {
                 if (!isViewAlive()) return
@@ -2512,6 +2642,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         closePhoneCamera()
         mPhoneRefreshHandler.removeCallbacksAndMessages(null)
         stopAlarm()
+        try { mShutterSound?.release() } catch (_: Throwable) {}
+        mShutterSound = null
         mAutoRecordTimer?.cancel()
         mAutoRecordTimer = null
         mDetectHandler.removeCallbacksAndMessages(null)
@@ -2704,6 +2836,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 R.id.recordVideoModeTv -> updateRecognizeButtonUI()
                 R.id.recordAudioModeTv -> updateMotionButtonUI()
                 R.id.mutilBtn -> updateDepthButtonUI()
+                R.id.takePictureModeTv -> {
+                    // ★ "截图"tab 随循环态显示 截图/录像 文案（与中央按钮文字联动）
+                    val vid = mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+                    tabTv.text = if (vid) "录像" else "截图"
+                    tabTv.setTextColor(
+                        if (isSelected) 0xFFFFFFFF.toInt() else 0xFFD7DAE1.toInt()
+                    )
+                    updateButtonDot(tabTv, isSelected)
+                }
                 else -> {
                     tabTv.setTextColor(
                         if (isSelected) 0xFFFFFFFF.toInt() else 0xFFD7DAE1.toInt()
@@ -2785,6 +2926,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         private const val KEY_MOTION_THRESHOLD = "motion_threshold"
         private const val KEY_AUTO_RECORD_DURATION_MS = "auto_record_duration_ms"
+        private const val KEY_DEPTH_WEIGHT_G = "depth_weight_g"
+        private const val KEY_DEPTH_TURBIDITY = "depth_turbidity"
         private const val KEY_RECOGNIZE_ENABLED = "recognize_enabled"
         private const val KEY_MOTION_ENABLED = "motion_enabled"
         private const val KEY_DEPTH_ENABLED = "depth_enabled"

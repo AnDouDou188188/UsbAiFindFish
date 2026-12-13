@@ -154,6 +154,8 @@ class StatusHudView @JvmOverloads constructor(
     // ★ YOLO chip 热区
     private val yoloChipRect = RectF()
     private var mPendingYoloToggle = false
+    /** ★ YOLO chip 按下时刻（毫秒）：区分短按开关 / 长按识别设置 */
+    private var mYoloDownTime = 0L
 
     private val alphaSliderBarRect = RectF()
     private val alphaSliderTouchRect = RectF()
@@ -214,7 +216,19 @@ class StatusHudView @JvmOverloads constructor(
             requestLayout(); invalidate()
         }
 
+    /** ★ 当前识别模型名（如 yolo26m / fishm，已去掉 _640 分辨率后缀）：
+     *  显示在 YOLO chip 上（对齐鸿蒙 HUD 徽标显示真实模型名的交互） */
+    var yoloModelName: String = ""
+        set(v) {
+            if (field == v) return
+            field = v
+            requestLayout(); invalidate()
+        }
+
     var onYoloToggle: (() -> Unit)? = null
+
+    /** ★ YOLO chip 长按：弹出识别设置（与底部“识别”按钮长按一致，对齐鸿蒙交互） */
+    var onYoloLongPress: (() -> Unit)? = null
 
     // ---------- 运动 / 水深 / 消息 ----------
     var threshold: Float = 0.35f
@@ -313,6 +327,7 @@ class StatusHudView @JvmOverloads constructor(
                 }
                 if (!yoloChipRect.isEmpty && yoloChipRect.contains(event.x, event.y)) {
                     mPendingYoloToggle = true
+                    mYoloDownTime = System.currentTimeMillis()
                     invalidate()
                     return true
                 }
@@ -331,7 +346,14 @@ class StatusHudView @JvmOverloads constructor(
                 if (mDraggingAlpha) { mDraggingAlpha = false; return true }
                 if (mPendingYoloToggle) {
                     mPendingYoloToggle = false
-                    if (yoloChipRect.contains(event.x, event.y)) onYoloToggle?.invoke()
+                    if (yoloChipRect.contains(event.x, event.y)) {
+                        // ★ 长按 >450ms 弹识别设置，短按切换开关（对齐鸿蒙 YOLO chip 交互）
+                        if (System.currentTimeMillis() - mYoloDownTime >= 450L) {
+                            onYoloLongPress?.invoke()
+                        } else {
+                            onYoloToggle?.invoke()
+                        }
+                    }
                     invalidate()
                     return true
                 }
@@ -430,8 +452,11 @@ class StatusHudView @JvmOverloads constructor(
     }
 
     private fun measureStatusGroupWidth(): Float {
-        return measureChipWidth("YOLO")
+        return measureChipWidth(chipLabel())
     }
+
+    /** ★ chip 显示文字：有模型名显示模型名（yolo26m/fishm），否则回退 YOLO */
+    private fun chipLabel(): String = yoloModelName.ifEmpty { "YOLO" }
 
     private fun alphaSliderTotalWidth(): Float {
         val pctTextW = smallTextPaint.measureText("100%")
@@ -644,11 +669,11 @@ class StatusHudView @JvmOverloads constructor(
         val sliderLeft = sliderRight - alphaSliderTotalWidth()
         drawAlphaSlider(canvas, sliderLeft, sliderRight, centerY)
 
-        // 左侧 chip：YOLO
+        // 左侧 chip：YOLO（★ 显示当前模型名，如 yolo26m/fishm）
         val curRight = sliderLeft - chipSliderGap
 
         drawStatusChip(
-            canvas, curRight, centerY, "YOLO",
+            canvas, curRight, centerY, chipLabel(),
             enabled = yoloEnabled, dotColor = 0xFF34C759.toInt(),
             pressed = mPendingYoloToggle, outRect = yoloChipRect
         )

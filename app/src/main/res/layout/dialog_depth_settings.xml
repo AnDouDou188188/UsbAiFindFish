@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 水深模型参数弹窗：浑浊度（影响下沉阻力）+ 摄像头重量（影响下沉速度） -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="16dp"
+    android:paddingEnd="16dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:id="@+id/dialogTitleTv"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="水的浑浊度（越大下沉越慢）"
+        android:textColor="#666666"
+        android:textSize="13sp"
+        android:layout_marginBottom="4dp" />
+
+    <RadioGroup
+        android:id="@+id/turbidityGroup"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <RadioButton
+            android:id="@+id/turbClearRb"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:buttonTint="#0091EA"
+            android:text="清澈"
+            android:textColor="#212121"
+            android:textSize="15sp" />
+
+        <RadioButton
+            android:id="@+id/turbSlightRb"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:buttonTint="#0091EA"
+            android:text="微浑"
+            android:textColor="#212121"
+            android:textSize="15sp" />
+
+        <RadioButton
+            android:id="@+id/turbMuddyRb"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:buttonTint="#0091EA"
+            android:text="浑浊"
+            android:textColor="#212121"
+            android:textSize="15sp" />
+    </RadioGroup>
+
+    <TextView
+        android:id="@+id/depthWeightValueTv"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="12dp"
+        android:text="摄像头重量: 30 g"
+        android:textColor="#212121"
+        android:textSize="18sp"
+        android:textStyle="bold" />
+
+    <com.warkiz.widget.IndicatorSeekBar
+        android:id="@+id/depthWeightSeekBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        app:isb_max="200"
+        app:isb_min="5"
+        app:isb_progress="30"
+        app:isb_show_indicator="circular_bubble"
+        app:isb_thumb_size="20dp"
+        app:isb_tick_texts_color="#666666" />
+
+    <TextView
+        android:id="@+id/hintTv"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:gravity="center"
+        android:text="5 g ←   越重下沉越快   → 200 g"
+        android:textColor="#666666"
+        android:textSize="12sp" />
+
+</LinearLayout>

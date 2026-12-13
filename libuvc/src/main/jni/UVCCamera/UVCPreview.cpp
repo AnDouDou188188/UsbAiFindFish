@@ -25,6 +25,7 @@
 #undef LOGF
 
 #include <time.h>
+#include <cmath>
 #include <opencv2/opencv.hpp>
 #include <opencv2/imgproc/imgproc.hpp>
 
@@ -190,17 +191,41 @@ static std::atomic<float> g_motion_threshold(0.05f);
 static std::atomic<bool>  g_motion_enabled(false);
 
 // ================================================================
-// 水深
+// 水深（移植鸿蒙 yuv_pipeline.cpp 的"入水→触底"积分状态机）
+//   1) 入水检测：降采样 160x120 统计"蓝显著高于红"的水体像素占比，
+//      连续 5 帧 >=55% 确认入水（陆地暗光/蓝景晃动不会误判）；
+//   2) 下沉积分：仅画面在变化（帧差 motion01>0.005）时按物理模型积分——
+//      基础速度由摄像头重量/浑浊度修正，数据线随深度增长阻力增大 → 持续减速；
+//   3) 触底判定：运动静止 + 亮度稳定双确认（连续 6 采样且已下沉 >=8 采样），
+//      锁定深度；被拉出水面（连续离水 x4 或亮度较入水抬升 18）复位重新测量
 // ================================================================
 static pthread_mutex_t g_depth_mutex = PTHREAD_MUTEX_INITIALIZER;
 static float g_depth_cm = 0.0f;
-static float g_depth_max_cm = 500.0f;
+static float g_depth_max_cm = 500.0f;   // 旧接口兼容（积分模型固定上限 3000cm）
 static bool  g_depth_enabled = false;
-static std::deque<float> g_depth_history;
-static const int DEPTH_SMOOTH_SIZE = 40;
 static std::atomic<bool>  g_is_water(false);
 static std::atomic<float> g_water_confidence(0.0f);
 static std::atomic<float> g_water_turbidity(0.0f);
+
+// ★ 入水→触底积分模型参数：摄像头重量(g) + 水的浑浊度（0清澈/1微浑/2浑浊）
+static std::atomic<float> g_depth_weight_g(30.0f);
+static std::atomic<int>   g_depth_turbidity(1);
+
+// 积分状态机：IDLE(未入水) → SINKING(下沉积分) → AT_BOTTOM(触底锁定)
+static pthread_mutex_t g_depth_state_mutex = PTHREAD_MUTEX_INITIALIZER;
+enum class DepthPhase { IDLE, SINKING, AT_BOTTOM };
+static DepthPhase g_depth_phase = DepthPhase::IDLE;
+static int64_t g_depth_last_ms = 0;          // 上一样本时间（下沉积分用）
+static float g_depth_integrated_cm = 0.0f;   // 积分深度
+static int g_depth_still_count = 0;          // 连续静止采样数（触底判定）
+static int g_depth_sink_samples = 0;         // 已下沉采样数（防入水瞬间误判触底）
+static int g_depth_out_water_count = 0;      // 连续离水采样数（被拉出水面复位）
+static int g_depth_water_run_count = 0;      // 连续在水中采样数（入水确认）
+static float g_depth_prev_brightness = -1.0f;
+static std::vector<uint8_t> g_depth_prev_gray;
+// ★ 入水时刻亮度基准：下沉中亮度只降不升，明显回升 = 被拉出/陆地蓝景，复位
+static float g_depth_entry_brightness = -1.0f;
+static int g_depth_bright_rise_count = 0;
 
 // ================================================================
 // 变焦 / 增强
@@ -336,96 +361,197 @@ static void update_motion_level(const cv::Mat& rgba) {
 }
 
 // ================================================================
-// 水深
+// 水深（鸿蒙 yuv_pipeline.cpp 移植：入水→触底积分模型）
 // ================================================================
+/**
+ * 帧分析：降采样 160x120，输出灰度缩略图、平均 B/G/R、水体特征像素数。
+ * 水体特征 = 蓝显著高于红（水下红光被吸收蓝占优；陆地红蓝接近），
+ * 并排除纯黑噪点/高亮反光，晃动镜头不会误判入水。
+ */
+static void analyze_frame_rgba(const cv::Mat& rgba, std::vector<uint8_t>& grayOut,
+                               float& outB, float& outG, float& outR, int& outWaterPx) {
+    const int targetW = 160, targetH = 120;
+    grayOut.resize(targetW * targetH);
+    const int stepX = std::max(1, rgba.cols / targetW);
+    const int stepY = std::max(1, rgba.rows / targetH);
+    long long sumB = 0, sumG = 0, sumR = 0;
+    int waterPx = 0;
+    const int count = targetW * targetH;
+    for (int y = 0; y < targetH; ++y) {
+        const uint8_t* row = rgba.ptr<uint8_t>(std::min(rgba.rows - 1, y * stepY));
+        for (int x = 0; x < targetW; ++x) {
+            const uint8_t* p = row + (size_t)std::min(rgba.cols - 1, x * stepX) * 4;
+            const int pr = p[0], pg = p[1], pb = p[2];
+            sumR += pr; sumG += pg; sumB += pb;
+            if (pb > pr + 8 && pb >= 40 && pb <= 200) waterPx++;
+            grayOut[y * targetW + x] = (uint8_t)((pr * 299 + pg * 587 + pb * 114) / 1000);
+        }
+    }
+    outR = (float)sumR / count;
+    outG = (float)sumG / count;
+    outB = (float)sumB / count;
+    outWaterPx = waterPx;
+}
+
+// ★ 复位积分状态机（开关切换/清除检测共用，调用方需持 g_depth_state_mutex）
+static void reset_depth_state_locked() {
+    g_depth_phase = DepthPhase::IDLE;
+    g_depth_integrated_cm = 0.0f;
+    g_depth_still_count = 0;
+    g_depth_sink_samples = 0;
+    g_depth_out_water_count = 0;
+    g_depth_water_run_count = 0;
+    g_depth_prev_brightness = -1.0f;
+    g_depth_entry_brightness = -1.0f;
+    g_depth_bright_rise_count = 0;
+    g_depth_prev_gray.clear();
+}
+
 static void update_depth_cm(const cv::Mat& rgba) {
     if (!g_depth_enabled) {
+        pthread_mutex_lock(&g_depth_state_mutex);
+        reset_depth_state_locked();
+        pthread_mutex_unlock(&g_depth_state_mutex);
+        pthread_mutex_lock(&g_depth_mutex);
         g_depth_cm = 0.0f;
+        pthread_mutex_unlock(&g_depth_mutex);
         g_is_water.store(false);
         g_water_confidence.store(0.0f);
         g_water_turbidity.store(0.0f);
-        pthread_mutex_lock(&g_depth_mutex);
-        g_depth_history.clear();
-        pthread_mutex_unlock(&g_depth_mutex);
         return;
     }
-    cv::Mat small;
-    cv::resize(rgba, small, cv::Size(320, 240), 0, 0, cv::INTER_AREA);
-    cv::Mat gray, bgr;
-    cv::cvtColor(small, gray, cv::COLOR_RGBA2GRAY);
-    cv::cvtColor(small, bgr, cv::COLOR_RGBA2BGR);
-    cv::Scalar mean = cv::mean(bgr);
-    float B = (float)mean[0], G = (float)mean[1], R = (float)mean[2];
-    float blueGreenAdv = (B + 0.5f * G) / (R + 0.5f * G + 1.0f);
-    float brightness = (B + G + R) / 3.0f;
-    cv::Mat lap;
-    cv::Laplacian(gray, lap, CV_64F);
-    cv::Scalar lapMean, lapStd;
-    cv::meanStdDev(lap, lapMean, lapStd);
-    float sharpness = (float)(lapStd[0] * lapStd[0]);
-    float sharpNorm = std::min(1.0f, sharpness / 500.0f);
-    cv::Mat brightMask;
-    cv::threshold(gray, brightMask, 240, 255, cv::THRESH_BINARY);
-    float highlightRatio = (float)cv::countNonZero(brightMask) / (float)(gray.rows * gray.cols);
-    float highlightScore = std::min(1.0f, highlightRatio * 15.0f);
-    float rippleScore = 0.0f;
-    {
-        pthread_mutex_lock(&g_motion_mutex);
-        if ((int)g_gray_history.size() >= 2) {
-            const cv::Mat& prev = g_gray_history[g_gray_history.size() - 2];
-            if (!prev.empty() && prev.size() == gray.size()) {
-                cv::Mat diff;
-                cv::absdiff(gray, prev, diff);
-                cv::Mat thresh;
-                cv::threshold(diff, thresh, 8, 255, cv::THRESH_BINARY);
-                cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
-                cv::morphologyEx(thresh, thresh, cv::MORPH_OPEN, kernel);
-                float rippleRatio = (float)cv::countNonZero(thresh) / (float)(thresh.rows * thresh.cols);
-                rippleScore = std::min(1.0f, rippleRatio * 30.0f);
-            }
-        }
-        pthread_mutex_unlock(&g_motion_mutex);
-    }
-    float colorScore = 0.0f;
-    if (blueGreenAdv > 1.0f) colorScore = std::min(1.0f, (blueGreenAdv - 1.0f) * 3.0f);
-    float blurScore = 1.0f - sharpNorm;
-    float waterScore = colorScore * 0.35f + blurScore * 0.25f + highlightScore * 0.20f + rippleScore * 0.20f;
-    bool isWater = waterScore > 0.35f;
+
+    std::vector<uint8_t> gray;
+    float r, g, b;
+    int waterPx = 0;
+    analyze_frame_rgba(rgba, gray, b, g, r, waterPx);
+    const float brightness = (r + g + b) / 3.0f;
+    // ★ 水体判定 v2：采样像素"蓝显著高于红"占比过半才算水中
+    const float waterRatio = (float)waterPx / (float)gray.size();
+    const bool isWater = waterRatio >= 0.55f;
     g_is_water.store(isWater);
-    g_water_confidence.store(waterScore);
-    float depthRaw = 0.0f, turbidity = 0.0f;
-    if (isWater) {
-        float rbRatio = R / (B + 1.0f);
-        float colorDepth01 = 1.0f - std::min(1.0f, std::max(0.0f, (rbRatio - 0.4f) / 1.1f));
-        float brightDepth01 = 1.0f - std::min(1.0f, std::max(0.0f, (brightness - 40.0f) / 160.0f));
-        turbidity = 1.0f - sharpNorm;
-        float colorW = 0.7f * (1.0f - turbidity * 0.7f);
-        float brightW = 1.0f - colorW;
-        float depth01 = colorDepth01 * colorW + brightDepth01 * brightW;
-        depthRaw = g_depth_max_cm * depth01;
-        if (brightness > 220.0f) depthRaw = std::min(depthRaw, 30.0f);
-    }
-    pthread_mutex_lock(&g_depth_mutex);
-    if (isWater) {
-        g_depth_history.push_back(depthRaw);
-        while ((int)g_depth_history.size() > DEPTH_SMOOTH_SIZE) g_depth_history.pop_front();
-        if (!g_depth_history.empty()) {
-            std::vector<float> tmp(g_depth_history.begin(), g_depth_history.end());
-            std::sort(tmp.begin(), tmp.end());
-            float median = tmp[tmp.size() / 2];
-            float sum = 0.0f;
-            int cnt = 0;
-            for (float v : tmp) {
-                if (std::abs(v - median) < median * 0.8f + 50.0f) { sum += v; cnt++; }
-            }
-            g_depth_cm = (cnt > 0) ? (sum / (float)cnt) : median;
+    // ★ 语义保留：confidence=水体像素占比（HUD 水深行显示水质）；
+    //   turbidity=用户设置的浑浊度档位归一化 0/0.5/1
+    g_water_confidence.store(waterRatio);
+    g_water_turbidity.store((float)g_depth_turbidity.load() * 0.5f);
+
+    // 帧间运动比例：下沉中画面持续流动，触底后静止
+    float motion01 = 0.0f;
+    pthread_mutex_lock(&g_depth_state_mutex);
+    if (!g_depth_prev_gray.empty() && g_depth_prev_gray.size() == gray.size()) {
+        int changed = 0;
+        for (size_t i = 0; i < gray.size(); ++i) {
+            if (std::abs((int)gray[i] - (int)g_depth_prev_gray[i]) > 15) changed++;
         }
-    } else {
-        g_depth_cm = 0.0f;
-        g_depth_history.clear();
+        motion01 = (float)changed / (float)gray.size();
     }
+    g_depth_prev_gray = gray;
+    const int64_t now = now_ms();
+
+    switch (g_depth_phase) {
+        case DepthPhase::IDLE:
+            g_depth_integrated_cm = 0.0f;
+            g_depth_still_count = 0;
+            g_depth_sink_samples = 0;
+            g_depth_out_water_count = 0;
+            g_depth_bright_rise_count = 0;
+            if (isWater) {
+                // ★ 入水确认：连续 5 次采样都呈水体特征才入水（250ms/次 ≈1.25s）
+                if (++g_depth_water_run_count >= 5) {
+                    g_depth_phase = DepthPhase::SINKING;
+                    g_depth_last_ms = now;
+                    g_depth_prev_brightness = brightness;
+                    g_depth_entry_brightness = brightness;
+                    g_depth_water_run_count = 0;
+                    LOGI("[depth] WATER-IN confirmed: wr=%.2f br=%.1f", waterRatio, brightness);
+                }
+            } else {
+                g_depth_water_run_count = 0;
+            }
+            break;
+        case DepthPhase::SINKING: {
+            if (!isWater) {
+                // 短暂离水（跃出/反光误判）容忍，连续离水才复位
+                if (++g_depth_out_water_count >= 4) {
+                    LOGI("[depth] SINKING reset: out-of-water x4, cm=%.1f", g_depth_integrated_cm);
+                    g_depth_phase = DepthPhase::IDLE;
+                    g_depth_integrated_cm = 0.0f;
+                    g_depth_out_water_count = 0;
+                    g_depth_water_run_count = 0;
+                }
+                break;
+            }
+            g_depth_out_water_count = 0;
+            // ★ 亮度回升复位：下沉中光衰减亮度只降不升；比入水时明显回升
+            //   （连续 3 次 > 入水时 +18）说明被拉出水面或对着蓝天/蓝色景物晃动
+            if (g_depth_entry_brightness >= 0.0f &&
+                brightness > g_depth_entry_brightness + 18.0f) {
+                if (++g_depth_bright_rise_count >= 3) {
+                    LOGI("[depth] SINKING reset: brightness rise (entry=%.1f now=%.1f)",
+                         g_depth_entry_brightness, brightness);
+                    g_depth_phase = DepthPhase::IDLE;
+                    g_depth_integrated_cm = 0.0f;
+                    g_depth_bright_rise_count = 0;
+                    g_depth_water_run_count = 0;
+                    break;
+                }
+            } else {
+                g_depth_bright_rise_count = 0;
+            }
+            g_depth_sink_samples++;
+            float dt = (float)(now - g_depth_last_ms) / 1000.0f;
+            g_depth_last_ms = now;
+            if (dt < 0.0f) dt = 0.0f;
+            if (dt > 1.0f) dt = 1.0f;
+            // ★ 积分仅当画面在变化：下沉中画面持续流动；静止/悬浮不累计深度
+            if (motion01 > 0.005f) {
+                // 基础下沉速度：越重越快；浑浊度越大（悬浮物多、粘滞阻力大）越慢
+                static const float TURB_FACTOR[3] = { 1.0f, 0.8f, 0.6f };
+                const float weight = g_depth_weight_g.load();
+                int turb = g_depth_turbidity.load();
+                if (turb < 0) turb = 0;
+                if (turb > 2) turb = 2;
+                const float v0 = 55.0f * std::sqrt(std::max(1.0f, weight) / 30.0f) * TURB_FACTOR[turb];
+                // 数据线一起抛入：入水线随深度增长、阻力增大 → 下沉持续减速
+                const float depthM = g_depth_integrated_cm / 100.0f;
+                const float v = v0 / (1.0f + 0.10f * depthM);
+                g_depth_integrated_cm += v * dt;
+                if (g_depth_integrated_cm > 3000.0f) g_depth_integrated_cm = 3000.0f;  // 上限 30m
+            }
+            // ★ 触底判定：运动基本停止 且 亮度稳定（|Δbright|<2.5）双确认，
+            //   连续 6 帧且已下沉 >=8 采样，防止浑水无纹理噪声早锁
+            const bool motionStill = motion01 < 0.02f;
+            const bool brightStable = (g_depth_prev_brightness >= 0.0f &&
+                                       std::fabs(brightness - g_depth_prev_brightness) < 2.5f);
+            g_depth_prev_brightness = brightness;
+            if (motionStill && brightStable) g_depth_still_count++;
+            else g_depth_still_count = 0;
+            if (g_depth_still_count >= 6 && g_depth_sink_samples >= 8) {
+                g_depth_phase = DepthPhase::AT_BOTTOM;
+                LOGI("[depth] BOTTOM locked: cm=%.1f samples=%d br=%.1f",
+                     g_depth_integrated_cm, g_depth_sink_samples, brightness);
+            }
+            break;
+        }
+        case DepthPhase::AT_BOTTOM:
+            // 触底锁定深度，不再积分；离开水面后复位重新测量
+            if (!isWater) {
+                if (++g_depth_out_water_count >= 4) {
+                    LOGI("[depth] BOTTOM reset: out-of-water x4, cm=%.1f", g_depth_integrated_cm);
+                    g_depth_phase = DepthPhase::IDLE;
+                    g_depth_integrated_cm = 0.0f;
+                    g_depth_out_water_count = 0;
+                }
+            } else {
+                g_depth_out_water_count = 0;
+            }
+            break;
+    }
+    const float cm = g_depth_integrated_cm;
+    pthread_mutex_unlock(&g_depth_state_mutex);
+    pthread_mutex_lock(&g_depth_mutex);
+    g_depth_cm = cm;
     pthread_mutex_unlock(&g_depth_mutex);
-    g_water_turbidity.store(turbidity);
 }
 // ================================================================
 // YOLO 检测线程
@@ -1094,7 +1220,8 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
         if ((++s_motion_tick & 1) == 0) update_motion_level(rgba);
         static int64_t s_last_depth_ms = 0;
         int64_t t_depth = now_ms();
-        if (t_depth - s_last_depth_ms >= 500) {
+        // ★ 250ms 采样节奏对齐鸿蒙 yuv_pipeline：入水确认/触底判定的帧数阈值才有意义
+        if (t_depth - s_last_depth_ms >= 250) {
             s_last_depth_ms = t_depth;
             update_depth_cm(rgba);
         }
@@ -1693,11 +1820,14 @@ return d;
 extern "C" JNIEXPORT void JNICALL
 Java_com_ayf_uvc_UVCCamera_nativeSetDepthEnabled(JNIEnv* env, jclass clazz, jboolean enabled) {
 g_depth_enabled = (enabled == JNI_TRUE);
-if (!enabled) {
+// ★ 开关切换时复位积分状态机，重新测量（对齐鸿蒙 SetDepthEnabled）
+pthread_mutex_lock(&g_depth_state_mutex);
+reset_depth_state_locked();
+pthread_mutex_unlock(&g_depth_state_mutex);
 pthread_mutex_lock(&g_depth_mutex);
 g_depth_cm = 0.0f;
-g_depth_history.clear();
 pthread_mutex_unlock(&g_depth_mutex);
+if (!enabled) {
 g_is_water.store(false);
 g_water_confidence.store(0.0f);
 g_water_turbidity.store(0.0f);
@@ -1721,6 +1851,14 @@ extern "C" JNIEXPORT jfloat JNICALL
 return g_depth_max_cm;
 }
 
+// ★ 水深模型参数：摄像头重量(g) + 浑浊度（0清澈/1微浑/2浑浊），影响下沉积分速度
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetDepthParams(JNIEnv* env, jclass clazz,
+jfloat weightG, jint turbidity) {
+if (weightG >= 1.0f && weightG <= 2000.0f) g_depth_weight_g.store(weightG);
+if (turbidity >= 0 && turbidity <= 2) g_depth_turbidity.store((int)turbidity);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_ayf_uvc_UVCCamera_nativeClearDetections(JNIEnv* env, jclass clazz) {
 pthread_mutex_lock(&g_det_mutex);
@@ -1730,9 +1868,12 @@ g_motion_level.store(0.0f);
 pthread_mutex_lock(&g_motion_mutex);
 g_gray_history.clear();
 pthread_mutex_unlock(&g_motion_mutex);
+// ★ 同步复位水深积分状态机
+pthread_mutex_lock(&g_depth_state_mutex);
+reset_depth_state_locked();
+pthread_mutex_unlock(&g_depth_state_mutex);
 pthread_mutex_lock(&g_depth_mutex);
 g_depth_cm = 0.0f;
-g_depth_history.clear();
 pthread_mutex_unlock(&g_depth_mutex);
 g_is_water.store(false);
 g_water_confidence.store(0.0f);
@@ -1757,7 +1898,8 @@ update_motion_level(rgba);
 static int64_t s_phone_last_depth_ms = 0;
 if (g_depth_enabled) {
 int64_t t = now_ms();
-if (t - s_phone_last_depth_ms >= 500) {
+// ★ 250ms 采样节奏对齐鸿蒙 yuv_pipeline
+if (t - s_phone_last_depth_ms >= 250) {
 s_phone_last_depth_ms = t;
 update_depth_cm(rgba);
 }
