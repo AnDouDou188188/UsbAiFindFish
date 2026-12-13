@@ -5,6 +5,7 @@
 **生效日期 / Effective Date**: 2026-12-13
 **开发者 / Developer**: AnDouDou188188
 **联系方式 / Contact**: 18881810008
+**在线版网页 / Web version**: https://andoudou188188.github.io/UsbAiFindFish/privacy.html
 
 ---
 

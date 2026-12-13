@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI探鱼 隐私政策</title>
+<style>
+  body { font-family: -apple-system, "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+    max-width: 760px; margin: 0 auto; padding: 24px 16px 64px; color: #222; line-height: 1.8; }
+  h1 { font-size: 24px; text-align: center; margin-bottom: 4px; }
+  .updated { text-align: center; color: #888; font-size: 14px; margin-bottom: 32px; }
+  h2 { font-size: 18px; margin-top: 32px; border-left: 4px solid #0091ff; padding-left: 10px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0; }
+  th, td { border: 1px solid #ddd; padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f7fa; }
+  .hl { background: #fff7e6; padding: 10px 14px; border-radius: 6px; }
+  ul { padding-left: 22px; }
+</style>
+</head>
+<body>
+<h1>「AI探鱼」隐私政策</h1>
+<p class="updated">生效日期：2026 年 12 月 14 日 &nbsp;|&nbsp; 版本：v1.0</p>
+
+<p>「AI探鱼」（UsbAiFindFish，以下简称"本应用"）是一款运行在 Android 设备上的 USB 水下探鱼摄像头（UVC）工具应用。我们非常重视您的个人信息和隐私。请您在使用本应用前，仔细阅读并充分理解本政策的全部内容。
+<strong>本应用的核心设计原则是：所有 AI 分析均在您的设备本地（端侧）完成，我们不收集、不上传、不存储您的任何个人数据到我们的服务器（本应用也没有服务器和账号体系）。</strong></p>
+
+<h2>一、我们如何收集和使用信息</h2>
+<p>本应用不要求注册账号，不采集您的身份信息。以下功能在设备本地处理相关数据：</p>
+<table>
+<tr><th>数据类型</th><th>使用目的</th><th>处理方式</th></tr>
+<tr><td>相机画面（手机摄像头 / USB 外接探鱼摄像头视频流）</td><td>实时预览，并在端侧进行 AI 识别（鱼种/水面目标检测、水深估算、运动检测、画质增强）</td><td>帧数据仅在内存中参与本地推理，不保存、不上传</td></tr>
+<tr><td>麦克风音频</td><td>录像时录制环境声音（保存到您本地的视频文件中）</td><td>会话结束后音频缓冲立即释放，不做云端识别，不上传音频</td></tr>
+<tr><td>照片与视频</td><td>拍摄结果（含识别到目标时的自动告警录像）保存到您的系统相册</td><td>通过系统媒体库写入，处理结果仅在本地展示或按您的要求保存</td></tr>
+<tr><td>应用设置</td><td>记住您的功能开关、模型选择、录像时长、变焦倍率等偏好</td><td>保存在设备本地的应用数据区，不上传</td></tr>
+</table>
+
+<h2>二、应用申请的系统权限及用途</h2>
+<table>
+<tr><th>权限</th><th>用途</th><th>申请时机</th></tr>
+<tr><td>相机（CAMERA）</td><td>手机前后置摄像头预览与拍摄、AI 检测的视频源（USB 外接探鱼摄像头通过系统 USB 授权连接，无需相机权限）</td><td><strong>您同意本政策后、进入相机功能时</strong></td></tr>
+<tr><td>麦克风（RECORD_AUDIO）</td><td>录像时录制环境声音（保存到您本地的视频文件中；拒绝后录像自动无声）</td><td><strong>与相机权限同一次用户操作时</strong></td></tr>
+<tr><td>存储（读写外部存储）</td><td>将拍摄的照片与录像保存到系统相册、读取最近媒体缩略图（仅 Android 9 及以下需要；Android 10 及以上通过系统媒体库保存，无需此权限）</td><td><strong>同意本政策后、进入相机功能时</strong>（仅低版本）</td></tr>
+<tr><td>网络（INTERNET / 网络状态）</td><td>仅用于崩溃日志上报（问题诊断），无业务联网、无广告、无用户追踪</td><td>应用运行时</td></tr>
+<tr><td>保持唤醒（WAKE_LOCK）</td><td>使用过程中保持屏幕常亮</td><td>使用时</td></tr>
+</table>
+<p><strong>上述所有敏感权限（相机、麦克风、存储）均只在您同意本《隐私政策》之后、且在您进入对应功能时才会发起申请</strong>——应用启动和进入主界面时不会弹出任何权限申请框。应用首次启动时会先弹出《隐私政策》供您阅读，您点击"同意并继续"前，应用不会申请任何系统权限，也不会初始化崩溃日志上报等任何联网能力；点击"不同意"则退出应用、不获取任何信息。您拒绝任何权限授权后，应用均可正常运行（相机被拒显示开启引导、录像自动无声），并可在您再次使用对应功能时重新申请。</p>
+<p>您可以在系统"设置 → 应用 → 权限"中随时开启或撤销上述权限。撤销后对应功能将不可用，但不影响应用其他功能的使用。</p>
+
+<h2>三、网络访问说明</h2>
+<p>本应用仅在以下场景访问网络：</p>
+<ul>
+<li><strong>崩溃日志上报（腾讯 Bugly SDK）</strong>：为定位闪退问题，应用在您同意本政策后初始化崩溃上报。该 SDK 可能收集设备型号、操作系统版本、应用版本、崩溃堆栈与发生时间等诊断信息，<strong>不包含您的拍摄画面、录音或文件内容</strong>，仅用于问题诊断。详见 <a href="https://privacy.qq.com/document/preview/fc748b3d96224fdb825ea79e132c1a56">腾讯 Bugly SDK 隐私政策</a>。</li>
+</ul>
+<p>除上述场景外，本应用不与任何服务器建立连接，所有 AI 模型推理（鱼类识别、目标检测、水深估算等）均在设备端离线完成，无需联网。</p>
+
+<h2>四、信息的存储</h2>
+<ul>
+<li>您拍摄的照片与录像保存在<strong>您设备的系统相册</strong>中，本应用不上传、不备份、不删除。</li>
+<li>应用设置保存在设备本地应用沙箱内，卸载应用即被清除。</li>
+<li>本应用不使用任何第三方分析、统计、广告 SDK；崩溃上报 SDK 仅腾讯 Bugly，用途见上文。</li>
+</ul>
+
+<h2>五、关于识别的说明</h2>
+<div class="hl">本应用识别的对象仅为<strong>鱼类等自然目标</strong>（内置自训练鱼种模型与通用目标模型），识别结果（类别、数量、置信度）仅在您的设备本地展示与使用，不上传、不用于任何身份识别或模型训练，也不收集生物识别信息等敏感个人信息。</div>
+
+<h2>六、未成年人保护</h2>
+<p>本应用不面向未满 14 周岁的儿童设计，也不会主动收集未成年人个人信息。如您是未成年人的监护人，发现您的孩子使用了本应用并认为其权益受到侵害，可通过本政策末尾的联系方式与我们联系。</p>
+
+<h2>七、本政策的更新</h2>
+<p>我们可能会不定期修订本政策。重大变更将通过应用内公告或本页面公告的形式通知您。更新后的政策自发布之日起生效。</p>
+
+<h2>八、联系我们</h2>
+<p>如果您对本政策或本应用的隐私实践有任何疑问、意见或建议，欢迎通过以下方式联系我们：</p>
+<ul>
+<li>GitHub Issues：<a href="https://github.com/AnDouDou188188/UsbAiFindFish/issues">https://github.com/AnDouDou188188/UsbAiFindFish/issues</a></li>
+<li>项目主页：<a href="https://github.com/AnDouDou188188/UsbAiFindFish">https://github.com/AnDouDou188188/UsbAiFindFish</a></li>
+</ul>
+</body>
+</html>
