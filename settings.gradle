@@ -1,5 +1,0 @@
-include ':app'
-include ':indicatorseekbar'
-include ':libausbc'
-include ':libuvc'
-include ':libnative'
