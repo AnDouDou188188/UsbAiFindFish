@@ -15,7 +15,6 @@
  */
 package com.ayf.ausbc.camera
 
-import android.content.ContentValues
 import android.content.Context
 import android.hardware.usb.UsbDevice
 import android.os.Build

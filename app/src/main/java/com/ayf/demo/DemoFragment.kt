@@ -8,7 +8,6 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -42,18 +41,15 @@ import androidx.lifecycle.lifecycleScope
 import com.afollestad.materialdialogs.MaterialDialog
 import com.afollestad.materialdialogs.list.listItemsSingleChoice
 import com.ayf.ausbc.MultiCameraClient
-import com.ayf.ausbc.base.BaseBottomDialog
 import com.ayf.ausbc.base.CameraFragment
 import com.ayf.ausbc.callback.ICameraStateCallBack
 import com.ayf.ausbc.callback.ICaptureCallBack
-import com.ayf.ausbc.callback.IPlayCallBack
 import com.ayf.ausbc.camera.CameraUVC
 import com.ayf.ausbc.camera.ImageSequenceToMp4Encoder
 import com.ayf.ausbc.camera.PhoneCameraController
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.MediaUtils
-import com.ayf.ausbc.utils.ToastUtils
 import com.ayf.ausbc.utils.Utils
 import com.ayf.ausbc.utils.bus.BusKey
 import com.ayf.ausbc.utils.bus.EventBus
@@ -72,7 +68,6 @@ import com.warkiz.widget.OnSeekChangeListener
 import com.warkiz.widget.SeekParams
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date

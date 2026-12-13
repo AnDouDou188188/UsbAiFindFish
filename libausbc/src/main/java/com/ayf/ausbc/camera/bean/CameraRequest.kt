@@ -16,7 +16,6 @@
 package com.ayf.ausbc.camera.bean
 
 import androidx.annotation.Keep
-import com.ayf.ausbc.render.effect.AbstractEffect
 import com.ayf.ausbc.render.env.RotateType
 
 
@@ -32,7 +31,6 @@ class CameraRequest private constructor() {
     var isAspectRatioShow: Boolean = true
     var isRawPreviewData: Boolean = false
     var isCaptureRawImage: Boolean = false
-    var defaultEffect: AbstractEffect? = null
     var defaultRotateType: RotateType = RotateType.ANGLE_0
     var audioSource: AudioSource = AudioSource.SOURCE_AUTO
     var previewFormat: PreviewFormat = PreviewFormat.FORMAT_MJPEG
@@ -141,17 +139,6 @@ class CameraRequest private constructor() {
          */
         fun setCaptureRawImage(isCaptureRawImage: Boolean): Builder {
             mRequest.isCaptureRawImage = isCaptureRawImage
-            return this
-        }
-
-        /**
-         * Set default effect, only OPENGL mode effect
-         *
-         * @param defaultEffect default is null
-         * @return  see [Builder]
-         */
-        fun setDefaultEffect(defaultEffect: AbstractEffect): Builder {
-            mRequest.defaultEffect = defaultEffect
             return this
         }
 

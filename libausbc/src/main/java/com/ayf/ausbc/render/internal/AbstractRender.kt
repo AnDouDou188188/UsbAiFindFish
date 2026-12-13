@@ -24,7 +24,6 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
-import android.opengl.GLES30
 import android.opengl.GLUtils
 import android.util.Log
 import com.ayf.ausbc.utils.Logger

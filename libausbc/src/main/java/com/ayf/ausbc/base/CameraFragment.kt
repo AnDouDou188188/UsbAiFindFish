@@ -27,7 +27,6 @@ import com.ayf.ausbc.camera.bean.PreviewSize
 import com.ayf.ausbc.camera.bean.CameraRequest
 import com.ayf.ausbc.callback.*
 import com.ayf.ausbc.camera.CameraUVC
-import com.ayf.ausbc.render.effect.AbstractEffect
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.SettableFuture
@@ -273,12 +272,6 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
         getCurrentCamera()?.captureImage(callBack, savePath)
     }
 
-
-    /**
-     * Get default effect
-     */
-    protected fun getDefaultEffect() = getCurrentCamera()?.getDefaultEffect()
-
     /**
      * Switch camera
      *
@@ -318,33 +311,6 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
      *                      null means getting all preview sizes
      */
     protected fun getAllPreviewSizes(aspectRatio: Double? = null) = getCurrentCamera()?.getAllPreviewSizes(aspectRatio)
-
-    /**
-     * Add render effect
-     *
-     * @param effect a effect will be added, only enable opengl render worked, see [AbstractEffect]
-     */
-    protected fun addRenderEffect(effect: AbstractEffect) {
-        getCurrentCamera()?.addRenderEffect(effect)
-    }
-    /**
-     * Remove render effect
-     *
-     * @param effect a effect will be removed, only enable opengl render worked, see [AbstractEffect]
-     */
-    protected fun removeRenderEffect(effect: AbstractEffect) {
-        getCurrentCamera()?.removeRenderEffect(effect)
-    }
-
-    /**
-     * Update render effect
-     *
-     * @param classifyId effect classify id
-     * @param effect new effect, null means set none
-     */
-    protected fun updateRenderEffect(classifyId: Int, effect: AbstractEffect?) {
-        getCurrentCamera()?.updateRenderEffect(classifyId, effect)
-    }
 
     /**
      * Start capture H264 & AAC only

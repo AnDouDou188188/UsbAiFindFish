@@ -1,15 +1,9 @@
 package com.ayf.ausbc.camera
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.ImageFormat
-import android.graphics.Matrix
-import android.graphics.Rect
 import android.graphics.SurfaceTexture
-import android.graphics.YuvImage
 import android.hardware.usb.UsbDevice
 import android.provider.MediaStore
 import android.view.Surface
@@ -30,7 +24,6 @@ import com.ayf.ausbc.utils.Utils
 import com.ayf.uvc.IFrameCallback
 import com.ayf.uvc.UVCCamera
 import java.io.File
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx, device) {

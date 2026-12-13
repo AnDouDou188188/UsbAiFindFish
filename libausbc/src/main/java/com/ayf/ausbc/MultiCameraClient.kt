@@ -18,7 +18,6 @@ import com.ayf.ausbc.encode.audio.IAudioStrategy
 import com.ayf.ausbc.encode.bean.RawData
 import com.ayf.ausbc.encode.muxer.Mp4Muxer
 import com.ayf.ausbc.render.RenderManager
-import com.ayf.ausbc.render.effect.AbstractEffect
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.CameraUtils
 import com.ayf.ausbc.utils.CameraUtils.isFilterDevice
@@ -273,9 +272,6 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         protected var isNeedGLESRender: Boolean = false
         protected var mCtrlBlock: USBMonitor.UsbControlBlock? = null
         protected var mPreviewDataCbList = CopyOnWriteArrayList<IPreviewDataCallBack>()
-        private val mCacheEffectList by lazy {
-            arrayListOf<AbstractEffect>()
-        }
         protected val mMainHandler: Handler by lazy {
             Handler(Looper.getMainLooper())
         }
@@ -350,15 +346,6 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                             }
                         })
                         mRenderManager?.setRotateType(mCameraRequest!!.defaultRotateType)
-                        if (mCacheEffectList.isNotEmpty()) {
-                            mCacheEffectList.forEach { effect ->
-                                mRenderManager?.addRenderEffect(effect)
-                            }
-                            return@also
-                        }
-                        mCameraRequest?.defaultEffect?.apply {
-                            mRenderManager?.addRenderEffect(this)
-                        }
                     }
                 }
                 MSG_STOP_PREVIEW -> {
@@ -369,10 +356,6 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                         e.printStackTrace()
                     }
                     closeCameraInternal()
-                    mRenderManager?.getCacheEffectList()?.apply {
-                        mCacheEffectList.clear()
-                        mCacheEffectList.addAll(this)
-                    }
                     mRenderManager?.stopRenderScreen()
                     mRenderManager = null
                 }
@@ -575,53 +558,6 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
          */
         fun setRenderSize(width: Int, height: Int) {
             mSizeChangedFuture?.set(Pair(width, height))
-        }
-
-        /**
-         * Add render effect.There is only one setting in the same category
-         * <p>
-         * You can realize a custom effect by extending from [AbstractEffect]
-         *
-         * @param effect a effect
-         */
-        fun addRenderEffect(effect: AbstractEffect) {
-            mRenderManager?.addRenderEffect(effect)
-        }
-
-        /**
-         * Remove render effect
-         *
-         * @param effect a effect, extending from [AbstractEffect]
-         */
-        fun removeRenderEffect(effect: AbstractEffect) {
-            val defaultId =  mCameraRequest?.defaultEffect?.getId()
-            if (effect.getId() == defaultId) {
-                mCameraRequest?.defaultEffect = null
-            }
-            mRenderManager?.removeRenderEffect(effect)
-        }
-
-        /**
-         * Get default effect
-         *
-         * @return  default effect, extending from [AbstractEffect]
-         */
-        fun getDefaultEffect() = mCameraRequest?.defaultEffect
-
-        /**
-         * Update render effect
-         *
-         * @param classifyId effect classify id
-         * @param effect new effect, null means set none
-         */
-        fun updateRenderEffect(classifyId: Int, effect: AbstractEffect?) {
-            mRenderManager?.getCacheEffectList()?.find {
-                it.getClassifyId() == classifyId
-            }?.also {
-                removeRenderEffect(it)
-            }
-            effect ?: return
-            addRenderEffect(effect)
         }
 
         /**

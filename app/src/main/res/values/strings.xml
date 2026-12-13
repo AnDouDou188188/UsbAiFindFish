@@ -7,13 +7,9 @@
     <string name="privacy_decline" translatable="false">不同意并退出</string>
     <string name="privacy_view" translatable="false">查看隐私政策</string>
     <string name="privacy_policy_url" translatable="false">https://andoudou188188.github.io/UsbAiFindFish/privacy.html</string>
-    <string name="dialog_contact_title" translatable="false">开发人员</string>
-    <string name="dialog_contact_message" translatable="false">18881810008 An\n\n❤ ver: %s</string>
-    <string name="devicefailed" translatable="false">获取USB摄像头失败</string>
     <string name="cameranotworked" translatable="false">尚未插入USB摄像头</string>
     <string name="photo" translatable="false">截图</string>
     <string name="video" translatable="false">识别 ○</string>
-    <string name="route" translatable="false">0°</string>
     <string name="audio" translatable="false">运动 ○</string>
     <string name="multiplex" translatable="false">水深</string>
     <string name="NOUVCCAMERAS" translatable="false">没有USB摄像头</string>

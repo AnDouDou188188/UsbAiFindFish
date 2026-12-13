@@ -31,20 +31,10 @@ android {
         jvmTarget = '1.8'
     }
 
-
-
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
-    }
-
 }
 
 dependencies {
     implementation "androidx.appcompat:appcompat:${androidXVersion}"
-    implementation "androidx.constraintlayout:constraintlayout:${constraintlayoutVersion}"
-    implementation "com.google.android.material:material:${materialVersion}"
 
 
 
@@ -54,5 +44,4 @@ dependencies {
 
     implementation project(path: ':libuvc')
     api project(path: ':libnative')
-    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.5.2"
 }
