@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 设置弹窗数值展示框：深灰 chip 底 -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#F2F2F7" />
+    <solid android:color="@color/pic_chip_bg" />
     <corners android:radius="12dp" />
 </shape>

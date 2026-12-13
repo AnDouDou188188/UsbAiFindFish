@@ -1,23 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 水深模型参数弹窗：浑浊度（影响下沉阻力）+ 摄像头重量（影响下沉速度） -->
+<!-- 水深模型参数弹窗：浑浊度（影响下沉阻力）+ 摄像头重量（影响下沉速度），深色鸿蒙风 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:paddingStart="16dp"
-    android:paddingEnd="16dp"
-    android:paddingTop="8dp"
-    android:paddingBottom="8dp">
+    android:orientation="vertical">
 
     <TextView
         android:id="@+id/dialogTitleTv"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:text="水的浑浊度（越大下沉越慢）"
-        android:textColor="#666666"
-        android:textSize="13sp"
-        android:layout_marginBottom="4dp" />
+        android:textColor="@color/pic_text_secondary"
+        android:textSize="12sp"
+        android:letterSpacing="0.04"
+        android:layout_marginBottom="6dp" />
 
     <RadioGroup
         android:id="@+id/turbidityGroup"
@@ -28,31 +25,31 @@
         <RadioButton
             android:id="@+id/turbClearRb"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
             android:layout_weight="1"
-            android:buttonTint="#0091EA"
+            android:buttonTint="@color/pic_cyan"
             android:text="清澈"
-            android:textColor="#212121"
+            android:textColor="@color/pic_text_primary"
             android:textSize="15sp" />
 
         <RadioButton
             android:id="@+id/turbSlightRb"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
             android:layout_weight="1"
-            android:buttonTint="#0091EA"
+            android:buttonTint="@color/pic_cyan"
             android:text="微浑"
-            android:textColor="#212121"
+            android:textColor="@color/pic_text_primary"
             android:textSize="15sp" />
 
         <RadioButton
             android:id="@+id/turbMuddyRb"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="44dp"
             android:layout_weight="1"
-            android:buttonTint="#0091EA"
+            android:buttonTint="@color/pic_cyan"
             android:text="浑浊"
-            android:textColor="#212121"
+            android:textColor="@color/pic_text_primary"
             android:textSize="15sp" />
     </RadioGroup>
 
@@ -62,10 +59,10 @@
         android:layout_height="wrap_content"
         android:gravity="center"
         android:layout_marginTop="16dp"
-        android:layout_marginBottom="12dp"
+        android:layout_marginBottom="8dp"
         android:text="摄像头重量: 30 g"
-        android:textColor="#212121"
-        android:textSize="18sp"
+        android:textColor="@color/pic_cyan"
+        android:textSize="30sp"
         android:textStyle="bold" />
 
     <com.warkiz.widget.IndicatorSeekBar
@@ -75,9 +72,18 @@
         app:isb_max="200"
         app:isb_min="5"
         app:isb_progress="30"
+        app:isb_seek_smoothly="true"
         app:isb_show_indicator="circular_bubble"
+        app:isb_indicator_color="@color/pic_cyan"
+        app:isb_indicator_text_color="@color/pic_text_on_cyan"
+        app:isb_thumb_color="@color/white"
         app:isb_thumb_size="20dp"
-        app:isb_tick_texts_color="#666666" />
+        app:isb_track_background_color="@color/pic_track_bg"
+        app:isb_track_progress_color="@color/pic_cyan"
+        app:isb_track_progress_size="4dp"
+        app:isb_track_background_size="4dp"
+        app:isb_track_rounded_corners="true"
+        app:isb_tick_texts_color="@color/pic_text_secondary" />
 
     <TextView
         android:id="@+id/hintTv"
@@ -86,7 +92,7 @@
         android:layout_marginTop="8dp"
         android:gravity="center"
         android:text="5 g ←   越重下沉越快   → 200 g"
-        android:textColor="#666666"
+        android:textColor="@color/pic_text_secondary"
         android:textSize="12sp" />
 
 </LinearLayout>

@@ -1,18 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 识别类别 chip：选中鸿蒙青实底（深字由代码控制）/ 未选深灰底 -->
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 选中：近黑底，白字由代码控制 -->
     <item android:state_checked="true">
         <shape android:shape="rectangle">
-            <solid android:color="#1C1C1E" />
+            <solid android:color="@color/pic_cyan" />
             <corners android:radius="999dp" />
         </shape>
     </item>
 
-    <!-- 未选：极浅灰底，无描边 -->
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#F2F2F7" />
+            <solid android:color="@color/pic_chip_bg" />
             <corners android:radius="999dp" />
         </shape>
     </item>

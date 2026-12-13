@@ -18,7 +18,7 @@
         <TextView
             android:id="@+id/dialogCancelBtn"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="44dp"
             android:minWidth="56dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
@@ -27,7 +27,7 @@
             android:focusable="true"
             android:text="取消"
             android:textSize="15sp"
-            android:textColor="#636366"
+            android:textColor="@color/pic_text_secondary"
             android:background="@drawable/bg_text_btn" />
 
         <TextView
@@ -38,13 +38,13 @@
             android:text="识别设置"
             android:textSize="17sp"
             android:textStyle="bold"
-            android:textColor="#1C1C1E"
+            android:textColor="@color/pic_text_primary"
             android:letterSpacing="0.01" />
 
         <TextView
             android:id="@+id/dialogConfirmBtn"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="44dp"
             android:minWidth="56dp"
             android:paddingStart="12dp"
             android:paddingEnd="12dp"
@@ -54,7 +54,7 @@
             android:text="确定"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:textColor="#1C1C1E"
+            android:textColor="@color/pic_cyan"
             android:background="@drawable/bg_text_btn" />
     </LinearLayout>
 
@@ -62,7 +62,7 @@
     <View
         android:layout_width="match_parent"
         android:layout_height="0.5dp"
-        android:background="#EFEFF4" />
+        android:background="@color/pic_divider" />
 
     <!-- 内容区（可滚动） -->
     <ScrollView
@@ -87,7 +87,7 @@
                 android:layout_height="wrap_content"
                 android:text="识别模型"
                 android:textSize="12sp"
-                android:textColor="#636366"
+                android:textColor="@color/pic_text_secondary"
                 android:letterSpacing="0.04" />
 
             <LinearLayout
@@ -104,7 +104,7 @@
                     android:layout_weight="1"
                     android:text="yolo26m_640"
                     android:textSize="15sp"
-                    android:textColor="#1C1C1E"
+                    android:textColor="@color/pic_text_primary"
                     android:gravity="center_vertical"
                     android:paddingStart="16dp"
                     android:paddingEnd="16dp"
@@ -125,7 +125,7 @@
                     android:focusable="true"
                     android:text="切换"
                     android:textSize="14sp"
-                    android:textColor="#1C1C1E"
+                    android:textColor="@color/pic_text_primary"
                     android:background="@drawable/bg_pill_btn" />
             </LinearLayout>
 
@@ -136,7 +136,7 @@
                 android:layout_marginTop="22dp"
                 android:text="输入尺寸"
                 android:textSize="12sp"
-                android:textColor="#636366"
+                android:textColor="@color/pic_text_secondary"
                 android:letterSpacing="0.04" />
 
             <LinearLayout
@@ -153,7 +153,7 @@
                     android:layout_weight="1"
                     android:text="640"
                     android:textSize="15sp"
-                    android:textColor="#1C1C1E"
+                    android:textColor="@color/pic_text_primary"
                     android:gravity="center_vertical"
                     android:paddingStart="16dp"
                     android:paddingEnd="16dp"
@@ -173,7 +173,7 @@
                     android:focusable="true"
                     android:text="切换"
                     android:textSize="14sp"
-                    android:textColor="#1C1C1E"
+                    android:textColor="@color/pic_text_primary"
                     android:background="@drawable/bg_pill_btn" />
             </LinearLayout>
 
@@ -182,7 +182,7 @@
                 android:layout_height="0.5dp"
                 android:layout_marginTop="24dp"
                 android:layout_marginBottom="24dp"
-                android:background="#EFEFF4" />
+                android:background="@color/pic_divider" />
 
             <!-- 置信度阈值 -->
             <TextView
@@ -190,7 +190,7 @@
                 android:layout_height="wrap_content"
                 android:text="置信度阈值"
                 android:textSize="12sp"
-                android:textColor="#636366"
+                android:textColor="@color/pic_text_secondary"
                 android:letterSpacing="0.04" />
 
             <TextView
@@ -200,7 +200,7 @@
                 android:layout_marginTop="4dp"
                 android:gravity="start"
                 android:text="15%"
-                android:textColor="#1C1C1E"
+                android:textColor="@color/pic_cyan"
                 android:textSize="30sp"
                 android:textStyle="bold"
                 android:letterSpacing="0.01" />
@@ -213,12 +213,15 @@
                 app:isb_max="95"
                 app:isb_min="3"
                 app:isb_progress="15"
+                app:isb_seek_smoothly="true"
                 app:isb_show_indicator="circular_bubble"
+                app:isb_indicator_color="@color/pic_cyan"
+                app:isb_indicator_text_color="@color/pic_text_on_cyan"
                 app:isb_thumb_size="22dp"
-                app:isb_thumb_color="#1C1C1E"
-                app:isb_track_background_color="#EFEFF4"
-                app:isb_track_progress_color="#1C1C1E"
-                app:isb_tick_texts_color="#636366"
+                app:isb_thumb_color="@color/white"
+                app:isb_track_background_color="@color/pic_track_bg"
+                app:isb_track_progress_color="@color/pic_cyan"
+                app:isb_tick_texts_color="@color/pic_text_secondary"
                 app:isb_tick_texts_size="11sp" />
 
             <!-- ================= 识别类别（标题 + 全选/清空） ================= -->
@@ -235,12 +238,12 @@
                     android:text="识别类别"
                     android:textSize="16sp"
                     android:textStyle="bold"
-                    android:textColor="#1C1C1E" />
+                    android:textColor="@color/pic_text_primary" />
 
                 <TextView
                     android:id="@+id/selectAllBtn"
                     android:layout_width="wrap_content"
-                    android:layout_height="30dp"
+                    android:layout_height="44dp"
                     android:minWidth="48dp"
                     android:paddingStart="10dp"
                     android:paddingEnd="10dp"
@@ -249,13 +252,13 @@
                     android:focusable="true"
                     android:text="全选"
                     android:textSize="13sp"
-                    android:textColor="#1C1C1E"
+                    android:textColor="@color/pic_cyan"
                     android:background="@drawable/bg_text_btn" />
 
                 <TextView
                     android:id="@+id/clearAllBtn"
                     android:layout_width="wrap_content"
-                    android:layout_height="30dp"
+                    android:layout_height="44dp"
                     android:layout_marginStart="4dp"
                     android:minWidth="48dp"
                     android:paddingStart="10dp"
@@ -265,7 +268,7 @@
                     android:focusable="true"
                     android:text="清空"
                     android:textSize="13sp"
-                    android:textColor="#636366"
+                    android:textColor="@color/pic_text_secondary"
                     android:background="@drawable/bg_text_btn" />
             </LinearLayout>
 
@@ -275,7 +278,7 @@
                 android:layout_marginTop="4dp"
                 android:text="勾选后才会触发报警"
                 android:textSize="12sp"
-                android:textColor="#636366" />
+                android:textColor="@color/pic_text_secondary" />
 
             <!-- 类别网格 -->
             <GridLayout

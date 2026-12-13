@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 设置弹窗深色圆角面板（对齐鸿蒙 PictureSheet #16191F） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="#FFFFFF" />
+    <solid android:color="@color/pic_panel_bg" />
     <corners android:radius="24dp" />
 </shape>

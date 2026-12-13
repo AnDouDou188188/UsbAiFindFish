@@ -31,10 +31,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.RadioGroup
 import android.widget.TextView
-import androidx.appcompat.app.AlertDialog
 import androidx.core.view.children
 import androidx.core.widget.TextViewCompat
 import androidx.lifecycle.lifecycleScope
@@ -1747,8 +1747,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             val chipTextColors = android.content.res.ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(
-                    Color.parseColor("#FFFFFF"),
-                    Color.parseColor("#1C1C1E")
+                    Color.parseColor("#0A0C10"),
+                    Color.parseColor("#E8EAED")
                 )
             )
 
@@ -2000,6 +2000,42 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }.start()
     }
 
+    /**
+     * 创建深色设置弹窗（与画面调节面板视觉一致）：
+     * 90% 宽度、深色圆角面板、青色完成按钮，内容视图嵌入公共壳。
+     *
+     * @param title 弹窗标题
+     * @param contentView 弹窗内容视图（dialog_* 布局 inflate 结果）
+     * @return 已显示的 Dialog 实例
+     */
+    private fun showDarkSettingsDialog(title: String, contentView: View): android.app.Dialog? {
+        val ctx = context ?: return null
+        val shell = LayoutInflater.from(ctx).inflate(R.layout.dialog_settings_shell, null)
+        shell.findViewById<TextView>(R.id.shellTitleTv).text = title
+        shell.findViewById<FrameLayout>(R.id.shellContentContainer).addView(
+            contentView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        val dialog = android.app.Dialog(ctx)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(shell)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            val w = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+            setLayout(w, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.55f)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+        shell.clipToOutline = true
+        shell.findViewById<TextView>(R.id.shellDoneBtn).setOnClickListener { dialog.dismiss() }
+        dialog.show()
+        return dialog
+    }
+
     /** 打开“运动检测设置”弹窗（灵敏度阈值调节） */
     private fun showMotionSettingsDialog() {
         val ctx = context ?: return
@@ -2037,11 +2073,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         })
 
-        AlertDialog.Builder(ctx)
-            .setTitle("运动灵敏度")
-            .setView(view)
-            .setPositiveButton("完成", null)
-            .show()
+        showDarkSettingsDialog("运动灵敏度", view)
     }
 
     /** 打开“自动记录时长”选择弹窗（触发后录多久） */
@@ -2075,11 +2107,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         })
 
-        AlertDialog.Builder(ctx)
-            .setTitle("自动记录时长")
-            .setView(view)
-            .setPositiveButton("完成", null)
-            .show()
+        showDarkSettingsDialog("自动记录时长", view)
     }
 
     /**
@@ -2127,11 +2155,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         })
 
-        AlertDialog.Builder(ctx)
-            .setTitle("水深模型参数")
-            .setView(view)
-            .setPositiveButton("完成", null)
-            .show()
+        showDarkSettingsDialog("水深模型参数", view)
     }
 
     /** 浑浊度档位显示文案 */
