@@ -1726,7 +1726,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             )
             val w = (resources.displayMetrics.widthPixels * 0.90f).toInt()
             setLayout(w, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
-            setDimAmount(0.45f)
+            setDimAmount(0.55f)
             addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         }
 
@@ -1744,10 +1744,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             val padV = (0 * density).toInt()
             val minH = (42 * density).toInt()
 
+            // 选中：青色文字 + 暗青底描边（大面积多选不刺眼）；未选：浅灰文字 + 深灰底
             val chipTextColors = android.content.res.ColorStateList(
                 arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
                 intArrayOf(
-                    Color.parseColor("#0A0C10"),
+                    Color.parseColor("#00E5FF"),
                     Color.parseColor("#E8EAED")
                 )
             )
@@ -1820,11 +1821,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         val initProgress = (mRecognizeConfidence * 100).toInt().coerceIn(3, 95).toFloat()
         seekBar.setProgress(initProgress)
-        valueTv.text = String.format("置信度阈值: %d%%", initProgress.toInt())
+        // 上方已有“置信度阈值”小标题，大字只展示数值
+        valueTv.text = String.format("%d%%", initProgress.toInt())
 
         seekBar.setOnSeekChangeListener(object : OnSeekChangeListener {
             override fun onSeeking(seekParams: SeekParams) {
-                valueTv.text = String.format("置信度阈值: %d%%", seekParams.progress)
+                valueTv.text = String.format("%d%%", seekParams.progress)
                 // ★ 对齐鸿蒙：拖动实时生效并下发 native（不等“确定”才应用）
                 mRecognizeConfidence = seekParams.progress / 100f
                 UVCCamera.setRecognizeConfidence(mRecognizeConfidence)

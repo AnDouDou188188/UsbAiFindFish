@@ -626,19 +626,15 @@ class StatusHudView @JvmOverloads constructor(
             badgeRect.set(left, startTop, right, startTop + camBadgeH)
 
             if (isActive) {
-                val activeColor = when (label) {
-                    "USB" -> 0xFF5AC8FA.toInt()
-                    "后置" -> 0xFF34C759.toInt()
-                    "前置" -> 0xFFAF52DE.toInt()
-                    else -> 0xFF007AFF.toInt()
-                }
+                // ★ 统一鸿蒙青：选中胶囊青色实底 + 深色文字（与"画面"pill、设置 chip 一致）
+                val activeColor = 0xFF00E5FF.toInt()
                 badgeBgPaint.color = if (isPressed) {
                     (activeColor and 0x00FFFFFF) or 0xCC000000.toInt()
                 } else activeColor
                 canvas.drawRoundRect(badgeRect, camBadgeH / 2f, camBadgeH / 2f, badgeBgPaint)
                 canvas.drawRoundRect(badgeRect, camBadgeH / 2f, camBadgeH / 2f, camBadgeStrokePaint)
 
-                camBadgeTextPaint.color = Color.WHITE
+                camBadgeTextPaint.color = 0xFF0A0C10.toInt()
                 drawTextVCenter(canvas, label, left + (badgeW - labelW) / 2f, centerY, camBadgeTextPaint)
             } else {
                 badgeBgPaint.color = if (isPressed) 0x44FFFFFF else 0x22FFFFFF
@@ -674,7 +670,7 @@ class StatusHudView @JvmOverloads constructor(
 
         drawStatusChip(
             canvas, curRight, centerY, chipLabel(),
-            enabled = yoloEnabled, dotColor = 0xFF34C759.toInt(),
+            enabled = yoloEnabled, dotColor = 0xFF00E5FF.toInt(),
             pressed = mPendingYoloToggle, outRect = yoloChipRect
         )
 
@@ -723,9 +719,10 @@ class StatusHudView @JvmOverloads constructor(
         }
 
         // 2) ✓ / ✗ + 文字（用同一个 paint 一次性画）
+        //    开启：青底深字（与胶囊选中态同语言）；关闭：灰字
         val textX = left + chipPadH
         chipTextPaint.color = if (enabled) {
-            applyAlpha(0xFFFFFFFF.toInt(), alphaMul)
+            applyAlpha(0xFF0A0C10.toInt(), alphaMul)
         } else {
             applyAlpha(0xFF9CA3AF.toInt(), alphaMul)
         }
