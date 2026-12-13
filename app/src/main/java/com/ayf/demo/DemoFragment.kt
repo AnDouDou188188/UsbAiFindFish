@@ -426,6 +426,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
 
         super.initData()
+        // ★ 界面恢复（对齐鸿蒙）：把已持久化的拍摄模式回填到中央按钮与底部 tab
+        updateCameraModeSwitchUI()
         updateAllButtonUI()
         mRenderHandled = false
 
@@ -1614,6 +1616,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                         setMargins(margin, margin, margin, margin)
                     }
                 }
+                // ★ 对齐鸿蒙：勾选变化立即写入设置（弹窗关闭/取消都不丢）
+                cb.setOnCheckedChangeListener { _, checked ->
+                    if (checked) mSelectedClasses.add(className)
+                    else mSelectedClasses.remove(className)
+                    saveSelectedClasses()
+                }
                 grid.addView(cb)
             }
             grid.requestLayout()
@@ -1664,14 +1672,22 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         seekBar.setOnSeekChangeListener(object : OnSeekChangeListener {
             override fun onSeeking(seekParams: SeekParams) {
                 valueTv.text = String.format("置信度阈值: %d%%", seekParams.progress)
+                // ★ 对齐鸿蒙：拖动实时生效并下发 native（不等“确定”才应用）
+                mRecognizeConfidence = seekParams.progress / 100f
+                UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
+                (getCurrentCamera() as? CameraUVC)?.setRecognizeConfidence(mRecognizeConfidence)
             }
             override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
-            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                // ★ 松手立即持久化，重启不丢
+                saveRecognizeConfidence()
+            }
         })
 
         dialogCancelBtn?.setOnClickListener { dialog.dismiss() }
 
         dialogConfirmBtn?.setOnClickListener {
+            // ★ 弹窗内改动已实时保存；此处同步最终值并做一次性兜底（幂等）
             mSelectedClasses.clear()
             for (i in 0 until grid.childCount) {
                 val cb = grid.getChildAt(i) as CheckBox
@@ -2021,6 +2037,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         // ★ 恢复水平旋转索引（0..3 对应 0°/90°/180°/270°），与 routeCameraAction 的持久化配对；
         //   兼容任意脏数据：取模归一化到 0..3，保证画面与按钮文字一致
         mRateCnt = ((settingsPrefs.getInt(KEY_ROUTE_CNT, 0) % 4) + 4) % 4
+        // ★ 恢复拍摄模式（截图/录像）：与 saveCaptureMode 配对，重启后中央按钮保持上次模式
+        val savedMode = settingsPrefs.getString(
+            KEY_CAPTURE_MODE, CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC.name
+        )
+        mCameraMode = if (savedMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO.name) {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+        } else {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+        }
     }
 
     /** 持久化勾选的识别类别列表（逗号分隔） */
@@ -2057,6 +2082,19 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         settingsPrefs.edit().putBoolean(key, value).apply()
     }
 
+    /**
+     * 持久化拍摄模式（对齐鸿蒙“参数实时保存”）：
+     * 仅落盘截图/录像两种可拍摄模式；水平/水深/录音为瞬态操作入口，不覆盖用户偏好。
+     */
+    private fun saveCaptureMode() {
+        val mode = if (mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO) {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+        } else {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+        }
+        settingsPrefs.edit().putString(KEY_CAPTURE_MODE, mode.name).apply()
+    }
+
     /** 绑定底部模式切换栏（拍照/水平/录像/水深/录音）的点击事件 */
     private fun switchLayoutClick() {
         // ★ "截图"tab 单击循环切换：第 1 次=截图模式，第 2 次=录像模式，如此循环；
@@ -2069,6 +2107,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
             mViewBinding.captureBtn.setCaptureMode(mCameraMode)
             updateCameraModeSwitchUI()
+            // ★ 实时保存拍摄模式（截图/录像循环切换）
+            saveCaptureMode()
             showTip(
                 if (mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO) "录像模式"
                 else "截图模式"
@@ -2085,6 +2125,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             mViewBinding.captureBtn.setCaptureMode(mCameraMode)
             toggleRecognize()
             updateCameraModeSwitchUI()
+            // ★ 实时保存：点“识别”tab 同时把拍摄模式切到录像
+            saveCaptureMode()
         }
         // ★ 长按「识别」按钮：打开识别设置
         mViewBinding.recordVideoModeTv.setOnLongClickListener {
@@ -2919,6 +2961,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
         private const val KEY_ZOOM_SCALE = "zoom_scale"
         private const val KEY_ROUTE_CNT = "route_angle_index"
+        // ★ 拍摄模式（截图/录像）持久化键：重启后中央按钮保持上次模式
+        private const val KEY_CAPTURE_MODE = "capture_mode"
         // ★ 相机打开后恢复旋转的延迟（等待 RenderManager 重置完成后重新应用）
         private const val ROTATE_RESTORE_DELAY_MS = 300L
         private const val KEY_CAMERA_SOURCE = "camera_source"
