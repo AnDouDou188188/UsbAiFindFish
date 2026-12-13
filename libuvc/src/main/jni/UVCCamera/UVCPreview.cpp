@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <unordered_map>
+#include <cstdint>
 #include <android/asset_manager_jni.h>
 #include <android/native_window_jni.h>
 #include <android/native_window.h>
@@ -179,6 +181,18 @@ static FT_Library g_ft_lib = nullptr;
 static FT_Face    g_ft_face = nullptr;
 static std::vector<char> g_font_data;
 static int        g_ft_last_size = -1;
+
+// ★ 字形位图缓存：同一字符+字号只光栅化一次，避免每帧重复 FreeType 渲染。
+//   putTextCN/getTextSizeCN 只被预览线程调用，无需加锁。
+struct CachedGlyph {
+    int width = 0, height = 0;   // 位图尺寸
+    int pitch = 0;               // 位图行跨距（字节）
+    int left = 0, top = 0;       // 相对笔位的偏移
+    int advance = 0;             // 水平步进
+    std::vector<unsigned char> bitmap;
+};
+static std::unordered_map<uint64_t, CachedGlyph> g_glyph_cache;
+static const int GLYPH_CACHE_MAX = 512;
 
 // ================================================================
 // 运动
@@ -685,6 +699,34 @@ static bool init_freetype(AAssetManager* mgr) {
     return true;
 }
 
+/**
+ * 获取（必要时光栅化）字形缓存。key = 字符码(21bit) + 字号。
+ * 仅预览线程调用，无锁安全；缓存超上限时整体清空重建，避免内存无限增长。
+ */
+static const CachedGlyph* get_glyph_cached(FT_ULong code, int fontHeight) {
+    const uint64_t key = ((uint64_t)code << 8) | (uint64_t)(fontHeight & 0xFF);
+    auto it = g_glyph_cache.find(key);
+    if (it != g_glyph_cache.end()) return &it->second;
+    if (FT_Load_Char(g_ft_face, code, FT_LOAD_RENDER)) return nullptr;
+    FT_GlyphSlot slot = g_ft_face->glyph;
+    FT_Bitmap& bmp = slot->bitmap;
+    CachedGlyph g;
+    g.width = (int)bmp.width;
+    g.height = (int)bmp.rows;
+    g.pitch = bmp.pitch;
+    g.left = slot->bitmap_left;
+    g.top = slot->bitmap_top;
+    g.advance = slot->advance.x >> 6;
+    if (bmp.buffer && bmp.rows > 0 && bmp.pitch > 0) {
+        g.bitmap.assign(bmp.buffer, bmp.buffer + (size_t)bmp.pitch * bmp.rows);
+    } else {
+        g.width = 0;
+        g.height = 0;
+    }
+    if ((int)g_glyph_cache.size() >= GLYPH_CACHE_MAX) g_glyph_cache.clear();
+    return &g_glyph_cache.emplace(key, std::move(g)).first->second;
+}
+
 static void putTextCN(cv::Mat& img, const std::string& text,
                       cv::Point org, int fontHeight, cv::Scalar color) {
     if (!g_ft_face || img.empty() || img.type() != CV_8UC4) return;
@@ -702,16 +744,15 @@ static void putTextCN(cv::Mat& img, const std::string& text,
         else if ((*p & 0xF0) == 0xE0) { code = ((*p & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
         else if ((*p & 0xF8) == 0xF0) { code = ((*p & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
-        if (FT_Load_Char(g_ft_face, code, FT_LOAD_RENDER)) continue;
-        FT_GlyphSlot slot = g_ft_face->glyph;
-        FT_Bitmap& bmp = slot->bitmap;
-        int x0 = pen_x + slot->bitmap_left;
-        int y0 = pen_y - slot->bitmap_top;
-        for (int row = 0; row < (int)bmp.rows; row++) {
+        const CachedGlyph* g = get_glyph_cached(code, fontHeight);
+        if (!g) continue;
+        int x0 = pen_x + g->left;
+        int y0 = pen_y - g->top;
+        for (int row = 0; row < g->height; row++) {
             int py = y0 + row;
             if (py < 0 || py >= img.rows) continue;
-            const unsigned char* src = bmp.buffer + row * bmp.pitch;
-            for (int col = 0; col < (int)bmp.width; col++) {
+            const unsigned char* src = g->bitmap.data() + (size_t)row * g->pitch;
+            for (int col = 0; col < g->width; col++) {
                 int px = x0 + col;
                 if (px < 0 || px >= img.cols) continue;
                 unsigned char alpha = src[col];
@@ -724,7 +765,7 @@ static void putTextCN(cv::Mat& img, const std::string& text,
                 dst[3] = 255;
             }
         }
-        pen_x += slot->advance.x >> 6;
+        pen_x += g->advance;
     }
 }
 
@@ -744,8 +785,8 @@ static cv::Size getTextSizeCN(const std::string& text, int fontHeight) {
         else if ((*p & 0xF0) == 0xE0) { code = ((*p & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F); p += 3; }
         else if ((*p & 0xF8) == 0xF0) { code = ((*p & 0x07) << 18) | ((p[1] & 0x3F) << 12) | ((p[2] & 0x3F) << 6) | (p[3] & 0x3F); p += 4; }
         else { p++; continue; }
-        if (FT_Load_Char(g_ft_face, code, FT_LOAD_DEFAULT)) continue;
-        sz.width += g_ft_face->glyph->advance.x >> 6;
+        const CachedGlyph* g = get_glyph_cached(code, fontHeight);
+        if (g) sz.width += g->advance;
     }
     return sz;
 }
@@ -1661,6 +1702,7 @@ pthread_mutex_unlock(&g_model_mutex);
 if (g_ft_face) { FT_Done_Face(g_ft_face); g_ft_face = nullptr; }
 if (g_ft_lib) { FT_Done_FreeType(g_ft_lib); g_ft_lib = nullptr; }
 g_font_data.clear(); g_font_data.shrink_to_fit(); g_ft_last_size = -1;
+g_glyph_cache.clear();
 pthread_mutex_unlock(&g_yolo_init_mutex);
 }
 
