@@ -318,12 +318,11 @@ static void update_motion_level(const cv::Mat& rgba) {
         pthread_mutex_unlock(&g_motion_mutex);
         return;
     }
-    cv::Mat small;
+    // thread_local 复用中间缓冲：small/gray/lap 每帧复用，避免反复分配（lap 为 CV_64F 约 1.4MB）
+    static thread_local cv::Mat small, gray, lap;
     cv::resize(rgba, small, cv::Size(480, 360), 0, 0, cv::INTER_AREA);
-    cv::Mat gray;
     cv::cvtColor(small, gray, cv::COLOR_RGBA2GRAY);
     cv::GaussianBlur(gray, gray, cv::Size(3, 3), 0);
-    cv::Mat lap;
     cv::Laplacian(gray, lap, CV_64F);
     cv::Scalar lm, ls;
     cv::meanStdDev(lap, lm, ls);
@@ -1233,9 +1232,11 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
             int64_t t = now_ms();
             if (t - g_last_submit_ms >= interval) {
                 g_last_submit_ms = t;
-                cv::Mat rgb;
-                cv::cvtColor(rgba, rgb, cv::COLOR_RGBA2RGB);
-                yolo_submit_frame(rgb);
+                // ★ thread_local 复用 RGB 中转缓冲：yolo_submit_frame 内部会 clone
+                //   到待处理槽，此处无需每帧 malloc/free（640x480x3 约 0.9MB）
+                static thread_local cv::Mat rgbBuf;
+                cv::cvtColor(rgba, rgbBuf, cv::COLOR_RGBA2RGB);
+                yolo_submit_frame(rgbBuf);
             }
             // ★ 识别框显示开关（对齐鸿蒙 drawBoxesOn）：关闭只隐藏画面框，识别/录像不受影响
             if (g_draw_boxes.load()) draw_detections(rgba);
@@ -1944,9 +1945,10 @@ int64_t t = now_ms();
 int64_t last = g_phone_last_submit_ms.load();
 if (t - last >= interval) {
 g_phone_last_submit_ms.store(t);
-cv::Mat rgb;
-cv::cvtColor(rgba, rgb, cv::COLOR_RGBA2RGB);
-yolo_submit_frame(rgb);
+// thread_local 复用 RGB 提交缓冲，避免每次提交分配整帧
+static thread_local cv::Mat rgbBuf;
+cv::cvtColor(rgba, rgbBuf, cv::COLOR_RGBA2RGB);
+yolo_submit_frame(rgbBuf);
 }
 }
 }
