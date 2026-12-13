@@ -1299,7 +1299,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val btn = mViewBinding.recordVideoModeTv
         btn.text = if (mRecognizeEnabled) "识别 ●" else "识别 ○"
         btn.setTextColor(if (mRecognizeEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
-        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO)
+        // ★ 小点/加粗跟随“开关状态”而非拍摄模式：关闭后底部小点同步消失
+        btn.typeface = Typeface.defaultFromStyle(
+            if (mRecognizeEnabled) Typeface.BOLD else Typeface.NORMAL
+        )
+        updateButtonDot(btn, mRecognizeEnabled)
     }
 
     /** 切换运动检测开关（持久化并同步到 HUD/按钮） */
@@ -1322,7 +1326,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val btn = mViewBinding.recordAudioModeTv
         btn.text = if (mMotionEnabled) "运动 ●" else "运动 ○"
         btn.setTextColor(if (mMotionEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
-        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO)
+        // ★ 小点/加粗跟随“开关状态”而非拍摄模式：关闭后底部小点同步消失
+        btn.typeface = Typeface.defaultFromStyle(
+            if (mMotionEnabled) Typeface.BOLD else Typeface.NORMAL
+        )
+        updateButtonDot(btn, mMotionEnabled)
     }
 
     /**
@@ -1374,7 +1382,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val btn = mViewBinding.mutilBtn
         btn.text = if (mDepthEnabled) "水深 ●" else "水深 ○"
         btn.setTextColor(if (mDepthEnabled) 0xFF00E5FF.toInt() else 0xFFD7DAE1.toInt())
-        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA)
+        // ★ 小点/加粗跟随“开关状态”而非拍摄模式：关闭后底部小点同步消失
+        btn.typeface = Typeface.defaultFromStyle(
+            if (mDepthEnabled) Typeface.BOLD else Typeface.NORMAL
+        )
+        updateButtonDot(btn, mDepthEnabled)
     }
 
     /**
