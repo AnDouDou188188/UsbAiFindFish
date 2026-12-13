@@ -1,6 +1,6 @@
 # 隐私政策 / Privacy Policy
 
-**应用名称 / App**: USB摄像头AI探鱼（UsbAiFindFish）
+**应用名称 / App**: AI探鱼（UsbAiFindFish）
 **应用包名 / Package**: com.ayf.demo
 **生效日期 / Effective Date**: 2026-12-13
 **开发者 / Developer**: AnDouDou188188

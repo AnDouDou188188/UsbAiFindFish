@@ -1,4 +1,4 @@
-# UsbAiFindFish — USB摄像头AI探鱼 / USB AI Fishing Camera (Android)
+# UsbAiFindFish — AI探鱼 / USB AI Fishing Camera (Android)
 
 ![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green) ![Offline](https://img.shields.io/badge/inference-100%25%20on--device-orange) ![Store](https://img.shields.io/badge/store-Huawei%20AppGallery-red)
 
@@ -10,7 +10,7 @@
 
 **中文**
 
-UsbAiFindFish（USB摄像头AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、HUD 信息栏、黑白滤镜/动画/颤抖特效与滑杆变焦等实用功能。全部推理在设备本地完成，无需联网，不依赖云端；应用不含 OCR、人脸识别、语音识别等能力，不涉及敏感个人信息。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
+UsbAiFindFish（AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、HUD 信息栏、黑白滤镜/动画/颤抖特效与滑杆变焦等实用功能。全部推理在设备本地完成，无需联网，不依赖云端；应用不含 OCR、人脸识别、语音识别等能力，不涉及敏感个人信息。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
 
 **English**
 

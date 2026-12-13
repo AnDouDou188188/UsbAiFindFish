@@ -2,9 +2,9 @@
 
 ## 2026.12.13 version 1.0.0
 
-**USB摄像头AI探鱼（UsbAiFindFish）首个正式版 / First public release for HUAWEI AppGallery**
+**AI探鱼（UsbAiFindFish）首个正式版 / First public release for HUAWEI AppGallery**
 
-1. 应用名称更新为「USB摄像头AI探鱼」，包名 `com.ayf.demo`，versionCode 1 / versionName 1.0.0。
+1. 应用名称更新为「AI探鱼」，包名 `com.ayf.demo`，versionCode 1 / versionName 1.0.0。
 2. **删除全部 OCR 功能**：移除 RapidOCR/ONNXRuntime 相关 C++/Kotlin/Java 代码、识别模型（.onnx）、库（libonnxruntime.so）、HUD OCR 开关与结果弹窗、识别设置中的 OCR 开关，以及遗留的 text_det.mnn 与量化脚本（已备份至本地 `_res_backup/ocr`，不再随包发布）。
 3. 保留核心能力：USB UVC 探鱼摄像头即插即用、手机前后置切换、双模型（fishm_640 21 种淡水鱼 / yolo26m_640 80 类）、识别自动告警录像、运动检测自动录像、水深估算、拍照/录像/连拍、HUD 状态栏、特效与变焦。
 4. 上架合规清理：移除 READ_LOGS 权限声明；新增发布签名配置（keystore.properties，gitignore）；新增华为应用市场上架手册 `docs/HUAWEI_APPGALLERY_RELEASE.md`。
