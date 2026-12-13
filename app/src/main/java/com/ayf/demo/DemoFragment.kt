@@ -1,0 +1,2731 @@
+package com.ayf.demo
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.AnimatorSet
+import android.animation.ObjectAnimator
+import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.hardware.usb.UsbDevice
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.GridLayout
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.core.view.children
+import androidx.core.widget.TextViewCompat
+import androidx.lifecycle.lifecycleScope
+import com.afollestad.materialdialogs.MaterialDialog
+import com.afollestad.materialdialogs.list.listItemsSingleChoice
+import com.ayf.ausbc.MultiCameraClient
+import com.ayf.ausbc.base.BaseBottomDialog
+import com.ayf.ausbc.base.CameraFragment
+import com.ayf.ausbc.callback.ICameraStateCallBack
+import com.ayf.ausbc.callback.ICaptureCallBack
+import com.ayf.ausbc.callback.IPlayCallBack
+import com.ayf.ausbc.camera.CameraUVC
+import com.ayf.ausbc.camera.ImageSequenceToMp4Encoder
+import com.ayf.ausbc.camera.PhoneCameraController
+import com.ayf.ausbc.render.effect.EffectBlackWhite
+import com.ayf.ausbc.render.effect.EffectSoul
+import com.ayf.ausbc.render.effect.EffectZoomOne
+import com.ayf.ausbc.render.effect.EffectZoomTwo
+import com.ayf.ausbc.render.effect.bean.CameraEffect
+import com.ayf.ausbc.render.env.RotateType
+import com.ayf.ausbc.utils.Logger
+import com.ayf.ausbc.utils.MediaUtils
+import com.ayf.ausbc.utils.ToastUtils
+import com.ayf.ausbc.utils.Utils
+import com.ayf.ausbc.utils.bus.BusKey
+import com.ayf.ausbc.utils.bus.EventBus
+import com.ayf.ausbc.widget.AspectRatioTextureView
+import com.ayf.ausbc.widget.CaptureMediaView
+import com.ayf.ausbc.widget.DetectionOverlayView
+import com.ayf.ausbc.widget.IAspectRatio
+import com.ayf.ausbc.widget.PreviewImageView
+import com.ayf.ausbc.widget.TipView
+import com.ayf.demo.EffectListDialog.Companion.KEY_ANIMATION
+import com.ayf.demo.EffectListDialog.Companion.KEY_FILTER
+import com.ayf.demo.databinding.FragmentDemoBinding
+import com.ayf.uvc.UVCCamera
+import com.ayf.utils.MMKVUtils
+import com.ayf.utils.imageloader.ILoader
+import com.ayf.utils.imageloader.ImageLoaders
+import com.warkiz.widget.IndicatorSeekBar
+import com.warkiz.widget.OnSeekChangeListener
+import com.warkiz.widget.SeekParams
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.Timer
+import java.util.TimerTask
+
+class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.OnViewClickListener {
+
+    enum class CameraSource(val label: String) {
+        USB("USB"),
+        PHONE_BACK("后置"),
+        PHONE_FRONT("前置")
+    }
+
+    private var mSource = CameraSource.USB
+    private var mPhoneCamera: PhoneCameraController? = null
+    private var mPhonePreviewTv: TextureView? = null
+    private var mPhoneOverlay: DetectionOverlayView? = null
+    private val mPhoneRefreshHandler = Handler(Looper.getMainLooper())
+    private var mPhoneRefreshRunnable: Runnable? = null
+
+    private var mPhoneCapture: PhoneCameraCaptureHelper? = null
+
+    private var mPhoneBurstRunning = false
+    private var mPhoneBurstCount = 0
+    private var mPhoneBurstRunnable: Runnable? = null
+    private var mPhoneBurstMaxMs = 10_000L
+    private var mPhoneEncoder: ImageSequenceToMp4Encoder? = null
+    private var mPhoneMp4TmpPath: String? = null
+    private var mPhoneEncW = 0
+    private var mPhoneEncH = 0
+    // ★ 连拍采集/编码专用后台线程（避免主线程做全分辨率截图 + 叠加 + NV12 转换）
+    private var mPhoneBurstThread: HandlerThread? = null
+    private var mPhoneBurstHandler: Handler? = null
+
+    private var mSavedUsbDevice: UsbDevice? = null
+
+    private var isCapturingVideoOrAudio: Boolean = false
+    private var mRecTimer: Timer? = null
+    private var mRecSeconds = 0
+    private var mRecMinute = 0
+    private var mRecHours = 0
+    private var mRateCnt = 0
+
+    private val mDetectHandler = Handler(Looper.getMainLooper())
+    private var mDetectRunnable: Runnable? = null
+
+    // ★ 改为手动管理：避免 stopDetectionLoop/onDestroyView 被 lazy 被动触发启动新线程后又立即弃用
+    private var mDetectWorkerThread: HandlerThread? = null
+    private var mDetectWorkerHandler: Handler? = null
+
+    /**
+     * 获取（必要时创建）检测工作线程的 Handler。
+     * 识别/帧处理等耗时任务都投递到该线程，避免阻塞主线程造成预览卡顿。
+     */
+    private fun ensureDetectWorker(): Handler {
+        mDetectWorkerHandler?.let { return it }
+        val thread = HandlerThread("DetectWorker").apply { start() }
+        mDetectWorkerThread = thread
+        return Handler(thread.looper).also { mDetectWorkerHandler = it }
+    }
+
+    private var mAutoRecordEnabled = false
+    private var mRecognizeEnabled = false
+    private var mMotionEnabled = false
+    private var mDepthEnabled = false
+
+    @Volatile private var mLoadedModelName: String = ""
+    @Volatile private var mInputSize: Int = 640
+
+    private var mMediaContentObserver: ContentObserver? = null
+    private val mRefreshRecentMediaRunnable = Runnable {
+        if (!isAdded || isDetached) return@Runnable
+        showRecentMedia()
+    }
+
+    private val ALL_RECOGNIZE_CLASSES: List<String>
+        get() = try {
+            UVCCamera.getClassNames().toList().ifEmpty { FALLBACK_CLASSES }
+        } catch (_: Throwable) {
+            FALLBACK_CLASSES
+        }
+
+    private val mSelectedClasses = mutableSetOf<String>()
+
+    private var mMotionThreshold = 0.35f
+    private var mRecognizeConfidence = 0.05f
+    private var mAutoRecordDurationMs = 10_000L
+
+    private val AUTO_RECORD_COOLDOWN_MS = 15_000L
+    private var mLastAutoRecordTime = 0L
+
+    private var mDepthMaxCm = 500f
+
+    private var mAutoRecordTimer: Timer? = null
+    private var mAlarmPlayer: MediaPlayer? = null
+
+    private var mRenderHandled = false
+    private var mTipUntil = 0L
+    private var mIsResumed = false
+
+    private val settingsPrefs by lazy {
+        val ctx = context?.applicationContext
+            ?: activity?.applicationContext
+            ?: requireContext().applicationContext
+        ctx.getSharedPreferences("demo_settings", Context.MODE_PRIVATE)
+    }
+
+    private val mCameraModeTabMap = mapOf(
+        CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO to R.id.recordVideoModeTv,
+        CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC to R.id.takePictureModeTv,
+        CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO to R.id.recordAudioModeTv,
+        CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA to R.id.mutilBtn,
+        CaptureMediaView.CaptureMode.MODE_ROUTE_CAMERA to R.id.routeCameraBtn
+    )
+
+    /**
+     * 构建滤镜/动画特效列表（供特效选择弹窗展示）。
+     * 每一项包含特效实例、封面图与适用于 GL 渲染的缩放系数。
+     */
+    private fun buildEffectDataList(): ArrayList<CameraEffect> {
+        val act = activity ?: return arrayListOf()
+        return arrayListOf(
+            CameraEffect.NONE_FILTER,
+            CameraEffect(
+                EffectBlackWhite.ID, "黑白", CameraEffect.CLASSIFY_ID_FILTER,
+                effect = EffectBlackWhite(act), coverResId = R.mipmap.filter0, scale = 1f
+            ),
+            CameraEffect.NONE_ANIMATION,
+            CameraEffect(
+                EffectZoomOne.ID, "放大1.5倍", CameraEffect.CLASSIFY_ID_ANIMATION,
+                effect = EffectZoomOne(act), coverResId = R.mipmap.filter2, scale = 1.5f
+            ),
+            CameraEffect(
+                EffectZoomTwo.ID, "放大2倍", CameraEffect.CLASSIFY_ID_ANIMATION,
+                effect = EffectZoomTwo(act), coverResId = R.mipmap.filter2, scale = 2f
+            ),
+            CameraEffect(
+                EffectSoul.ID, "颤抖", CameraEffect.CLASSIFY_ID_ANIMATION,
+                effect = EffectSoul(act), coverResId = R.mipmap.filter1, scale = 1f
+            ),
+        )
+    }
+
+    private val mTakePictureTipView: TipView by lazy {
+        mViewBinding.takePictureTipViewStub.inflate() as TipView
+    }
+
+    private val mMainHandler: Handler by lazy {
+        Handler(Looper.getMainLooper()) {
+            when (it.what) {
+                WHAT_START_TIMER -> {
+                    if (!isViewAlive()) return@Handler true
+                    mViewBinding.recStateIv.visibility =
+                        if (mRecSeconds % 2 != 0) View.VISIBLE else View.INVISIBLE
+                    mViewBinding.recTimeTv.text = calculateTime(mRecSeconds, mRecMinute)
+                }
+                WHAT_STOP_TIMER -> {
+                    if (!isViewAlive()) return@Handler true
+                    mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+                    mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+                    mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+                    mViewBinding.recTimerLayout.visibility = View.GONE
+                    mViewBinding.recTimeTv.text = calculateTime(0, 0)
+                }
+            }
+            true
+        }
+    }
+
+    private var mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+    private lateinit var mViewBinding: FragmentDemoBinding
+
+    private data class DetectionSnapshot(
+        val motionLevel: Float,
+        val depthCm: Float,
+        val isWater: Boolean,
+        val waterConf: Float,
+        val waterTurb: Float,
+        val rawDetections: String
+    )
+
+    /**
+     * 判断视图是否仍可安全访问（已附着且未销毁、ViewBinding 已初始化）。
+     * 异步回调（拍照/录像/网络/线程）操作 UI 前必须先调用本方法。
+     */
+    private fun isViewAlive(): Boolean {
+        return isAdded && !isDetached && ::mViewBinding.isInitialized
+    }
+
+    /**
+     * 安全获取字符串资源：Fragment 未附着时返回兜底文案，避免抛异常崩溃。
+     *
+     * @param resId 字符串资源 ID
+     * @param fallback 取不到资源时的兜底文本
+     */
+    private fun safeString(resId: Int, fallback: String = ""): String {
+        return try {
+            if (isAdded && !isDetached) getString(resId) else fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    /** 当前摄像头源标签（用于 HUD 提示前缀，如“[USB]”） */
+    private fun camTag(): String = "[${mSource.label}]"
+
+    /**
+     * 根据模型文件名推断 YOLO 输入尺寸（模型名以 _320/_640 结尾）。
+     * 输入尺寸需与模型训练尺寸一致，否则精度会明显下降。
+     */
+    private fun inferInputSize(modelName: String): Int = when {
+        modelName.endsWith("_640") -> 640
+        modelName.endsWith("_320") -> 320
+        else -> 640
+    }
+
+    /**
+     * 在顶部 HUD 上显示一条短提示（带摄像头源前缀，2.5 秒后自动消失）。
+     *
+     * @param msg 提示内容
+     * @param isError true=红色错误提示，false=绿色成功提示
+     * @param durationMs 显示时长（毫秒）
+     */
+    private fun showTip(msg: String, isError: Boolean = false, durationMs: Long = 2500L) {
+        if (!isViewAlive()) return
+        mTipUntil = System.currentTimeMillis() + durationMs
+        val hud = mViewBinding.statusHudView
+        hud.messageColor = if (isError) COLOR_ERROR else COLOR_OK
+        hud.message = "${camTag()} $msg"
+    }
+
+    /**
+     * 显示全屏加载态（GIF 壳 + HUD 提示），用于相机打开/模型切换等耗时流程。
+     *
+     * @param tip 加载文案，空串时使用默认“加载中…”
+     */
+    private fun showLoading(tip: String = "") {
+        if (!isViewAlive()) return
+        mViewBinding.uvcLogoIv.visibility = View.VISIBLE
+        mTipUntil = Long.MAX_VALUE
+        val hud = mViewBinding.statusHudView
+        hud.messageColor = COLOR_NEUTRAL
+        hud.message = "${camTag()} ${tip.ifEmpty { "加载中…" }}"
+    }
+
+    /** 隐藏加载态（与 [showLoading] 配对调用） */
+    private fun hideLoading() {
+        if (!isViewAlive()) return
+        mViewBinding.uvcLogoIv.visibility = View.GONE
+        mTipUntil = 0L
+    }
+    /**
+     * 初始化视图：绑定点击事件、注册媒体库监听、初始化 HUD/按钮状态。
+     * 由 CameraFragment 生命周期回调，仅执行一次。
+     */
+    override fun initView() {
+        super.initView()
+        mViewBinding.lensFacingBtn1.setOnClickListener(this)
+        mViewBinding.albumPreviewIv.setOnClickListener(this)
+        mViewBinding.captureBtn.setOnViewClickListener(this)
+        mViewBinding.albumPreviewIv.setTheme(PreviewImageView.Theme.DARK)
+
+
+        switchLayoutClick()
+
+        mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+        updateAllButtonUI()
+        updateSourceButtonUI()
+
+        registerMediaObserver()
+
+        // ============================================================
+        // ★ 新增：HUD 摄像头胶囊点击回调（切换摄像头源）
+        //   StatusHudView.onTouchEvent 里会判断点击位置：
+        //     - 在摄像头胶囊上   → 触发 onSourceSelected（不触发 onClickListener）
+        //     - 在 HUD 其它区域 → 走 super.onTouchEvent → 触发 onClickListener
+        // ============================================================
+        mViewBinding.statusHudView.onSourceSelected = { index ->
+            val src = CameraSource.values().getOrNull(index)
+            if (src != null && src != mSource) {
+                applySource(src, force = false)
+            }
+        }
+
+        // ★ HUD YOLO toggle → 联动"识别"按钮（同一个开关）
+        mViewBinding.statusHudView.onYoloToggle = {
+            if (isViewAlive()) {
+                toggleRecognize()
+            }
+        }
+
+        // ★ HUD 透明度持久化：先绑回调（用户拖动时立即保存），后读上次设置
+        // ★ HUD 透明度持久化：先绑回调（拖动时立即保存），再恢复上次设置
+        mViewBinding.statusHudView.onCardAlphaChanged = { alpha ->
+            settingsPrefs.edit().putFloat(KEY_HUD_ALPHA, alpha).apply()
+        }
+        mViewBinding.statusHudView.cardAlpha = settingsPrefs.getFloat(
+            KEY_HUD_ALPHA,
+            com.ayf.ausbc.widget.StatusHudView.DEFAULT_CARD_ALPHA
+        )
+
+
+        showLoading("")
+    }
+    /**
+     * 初始化数据：读取本地设置、恢复上次摄像头源/模型/开关状态，
+     * 并按需自动打开对应摄像头。
+     */
+    override fun initData() {
+        try { UVCCamera.setAssetManager(requireContext().assets) } catch (_: Throwable) {}
+
+        loadAllSettings()
+
+        val srcOrd = settingsPrefs.getInt(KEY_CAMERA_SOURCE, CameraSource.USB.ordinal)
+        mSource = CameraSource.values().getOrElse(srcOrd) { CameraSource.USB }
+        updateSourceButtonUI()
+
+        if (mSource == CameraSource.USB) {
+            try { registerMultiCamera() } catch (e: Throwable) {
+                Logger.e(TAG, "registerMultiCamera failed", e)
+            }
+        }
+
+        super.initData()
+        updateAllButtonUI()
+        mRenderHandled = false
+
+        EventBus.with<Boolean>(BusKey.KEY_RENDER_READY).observe(this, { ready ->
+            if (!ready) return@observe
+            if (mRenderHandled) return@observe
+            if (!isViewAlive()) return@observe
+            mRenderHandled = true
+            onRenderReady()
+        })
+
+        mMainHandler.postDelayed({
+            if (!mRenderHandled && isAdded && !isDetached) {
+                mRenderHandled = true
+                onRenderReady()
+            }
+        }, 2000L)
+    }
+
+    /**
+     * 页面恢复：置前台标记并刷新 HUD；确保返回应用后状态是最新的。
+     */
+    override fun onResume() {
+        super.onResume()
+        mIsResumed = true
+        if (!mRenderHandled || !isAdded || isDetached) return
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached || !mIsResumed) return@postDelayed
+            val needReopen = when (mSource) {
+                CameraSource.USB -> !isCameraOpened() && mSavedUsbDevice != null
+                else -> mPhoneCamera == null || !(mPhoneCamera?.isPreviewing ?: false)
+            }
+            if (needReopen) applySource(mSource, force = true)
+        }, 500L)
+    }
+
+    /**
+     * 页面暂停：清除前台标记，避免后台继续刷新 HUD/检测 UI。
+     */
+    override fun onPause() {
+        super.onPause()
+        mIsResumed = false
+    }
+
+    /**
+     * 注册媒体库内容观察者：拍照/录像落库后自动刷新左下角最近媒体缩略图。
+     */
+    private fun registerMediaObserver() {
+        if (mMediaContentObserver != null) return
+
+        mMediaContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                mMainHandler.removeCallbacks(mRefreshRecentMediaRunnable)
+                mMainHandler.postDelayed(mRefreshRecentMediaRunnable, REFRESH_DEBOUNCE_MS)
+            }
+        }
+
+        try {
+            val resolver = context?.contentResolver ?: return
+            val observer = mMediaContentObserver ?: return
+            resolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, observer
+            )
+            resolver.registerContentObserver(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer
+            )
+            resolver.registerContentObserver(
+                MediaStore.Files.getContentUri("external"), true, observer
+            )
+        } catch (_: Throwable) {}
+    }
+
+    /** 注销媒体库监听，避免泄漏（与 [registerMediaObserver] 配对） */
+    private fun unregisterMediaObserver() {
+        try {
+            mMediaContentObserver?.let {
+                context?.contentResolver?.unregisterContentObserver(it)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            mMediaContentObserver = null
+        }
+        try { mMainHandler.removeCallbacks(mRefreshRecentMediaRunnable) } catch (_: Throwable) {}
+    }
+
+    /**
+     * GL 渲染环境就绪回调：初始化 HUD 透明度、恢复特效与识别状态。
+     * 注意：必须在 EGL 初始化成功后才能操作 RenderManager。
+     */
+    private fun onRenderReady() {
+        if (!isViewAlive()) return
+
+        if (mSource != CameraSource.USB) {
+            mMainHandler.postDelayed({
+                if (isAdded && !isDetached) applySource(mSource, force = true)
+            }, 600L)
+        } else {
+            val hud = mViewBinding.statusHudView
+            if (hud.message.isNullOrEmpty() || hud.message?.contains("加载中") == true) {
+                hud.messageColor = COLOR_NEUTRAL
+                hud.message = "${camTag()} 就绪"
+            }
+        }
+
+        val effectList = buildEffectDataList()
+        getDefaultEffect()?.apply {
+            when (getClassifyId()) {
+                CameraEffect.CLASSIFY_ID_FILTER -> {
+                    val animId = MMKVUtils.getInt(KEY_ANIMATION, -99)
+                    if (animId != -99) {
+                        effectList.find { it.id == animId }?.also {
+                            if (it.effect != null) addRenderEffect(it.effect!!)
+                        }
+                    }
+                    val filterId = MMKVUtils.getInt(KEY_FILTER, -99)
+                    if (filterId != -99) {
+                        removeRenderEffect(this)
+                        effectList.find { it.id == filterId }?.also {
+                            if (it.effect != null) addRenderEffect(it.effect!!)
+                        }
+                        return@apply
+                    }
+                    MMKVUtils.set(KEY_FILTER, getId())
+                }
+                CameraEffect.CLASSIFY_ID_ANIMATION -> {
+                    val filterId = MMKVUtils.getInt(KEY_FILTER, -99)
+                    if (filterId != -99) {
+                        effectList.find { it.id == filterId }?.also {
+                            if (it.effect != null) addRenderEffect(it.effect!!)
+                        }
+                    }
+                    val animId = MMKVUtils.getInt(KEY_ANIMATION, -99)
+                    if (animId != -99) {
+                        removeRenderEffect(this)
+                        effectList.find { it.id == animId }?.also {
+                            if (it.effect != null) addRenderEffect(it.effect!!)
+                        }
+                        return@apply
+                    }
+                    MMKVUtils.set(KEY_ANIMATION, getId())
+                }
+                else -> throw IllegalStateException("Unsupported classify")
+            }
+        }
+    }
+
+    /**
+     * 相机状态回调（打开/关闭/错误等）：分发到对应的 UI 处理函数。
+     * 来自 SDK 内部线程，所有 UI 操作需保证在主线程。
+     */
+    override fun onCameraState(
+        self: MultiCameraClient.ICamera,
+        code: ICameraStateCallBack.State,
+        msg: String?
+    ) {
+        when (code) {
+            ICameraStateCallBack.State.OPENED -> handleCameraOpened()
+            ICameraStateCallBack.State.CLOSED -> handleCameraClosed()
+            ICameraStateCallBack.State.ERROR -> handleCameraError(msg)
+        }
+    }
+
+    /** 清空相机状态缓存（关闭相机时调用，避免 HUD 残留旧状态） */
+    private fun clearAllCameraState() {
+        stopDetectionLoop()
+        stopPhoneRefreshLoop()
+        try { UVCCamera.clearDetections() } catch (_: Throwable) {}
+        mPhoneOverlay?.apply {
+            recognizeEnabled = false
+            depthEnabled = false
+            refresh()
+        }
+        if (::mViewBinding.isInitialized) {
+            mViewBinding.statusHudView.apply {
+                motionEnabled = false
+                depthEnabled = false
+                // ★ 保留 YOLO 的真实开关（反映用户偏好），只清"数据"不碰"开关"
+                yoloData = ""
+                message = null
+            }
+        }
+    }
+
+    /** 清除相机预览容器内的所有 View（切换摄像头源前调用） */
+    private fun clearAllCameraViews() {
+        if (!::mViewBinding.isInitialized) return
+        val container = mViewBinding.cameraViewContainer
+        val toRemove = arrayListOf<View>()
+        for (i in 0 until container.childCount) {
+            val v = container.getChildAt(i)
+            if (v is TextureView || v is DetectionOverlayView
+                || v is SurfaceView || v is IAspectRatio) {
+                toRemove.add(v)
+            }
+        }
+        toRemove.forEach { container.removeView(it) }
+    }
+
+    /**
+     * 处理相机错误：隐藏加载态并在 HUD 上报错，便于用户定位（如 USB 被占用）。
+     *
+     * @param msg SDK 返回的错误信息
+     */
+    private fun handleCameraError(msg: String?) {
+        clearAllCameraState()
+        if (mSource == CameraSource.USB) showLoading("打开失败\n${msg ?: "未知错误"}")
+        stopAlarm()
+        updateStatusHud()
+        showTip("打开错误: ${msg ?: "未知"}", isError = true, durationMs = 3500L)
+    }
+
+    /**
+     * 相机已关闭：重置 YOLO/按钮状态，恢复“未连接”占位壳。
+     */
+    private fun handleCameraClosed() {
+        clearAllCameraState()
+        if (mSource == CameraSource.USB) showLoading("未连接\n请插入 USB 摄像头")
+        stopAlarm()
+        updateStatusHud()
+        showTip(safeString(R.string.coledsuccess, "已关闭"), isError = true)
+    }
+
+    /**
+     * 相机已打开：隐藏加载态、加载识别模型、启动检测循环并刷新按钮 UI。
+     */
+    @SuppressLint("NewApi")
+    private fun handleCameraOpened() {
+        try {
+            val dev = getCurrentCamera()?.getUsbDevice()
+            if (dev != null) {
+                mSavedUsbDevice = dev
+                Logger.i(TAG, "USB device saved: ${dev.deviceName}")
+            }
+        } catch (e: Throwable) {
+            Logger.e(TAG, "getUsbDevice failed", e)
+        }
+
+        if (!isViewAlive()) return
+
+        hideLoading()
+
+        val container = mViewBinding.cameraViewContainer
+        container.setBackgroundColor(Color.TRANSPARENT)
+        container.children.forEach { it.visibility = View.VISIBLE }
+
+        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        mInputSize = inferInputSize(modelName)
+        settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
+        try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
+        Logger.i(TAG, "handleCameraOpened: model=$modelName inputSize=$mInputSize")
+
+        UVCCamera.setRecognizeEnabled(mRecognizeEnabled)
+        UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
+        UVCCamera.setMotionThreshold(mMotionThreshold)
+        UVCCamera.setMotionEnabled(mMotionEnabled)
+        UVCCamera.setDepthMaxCm(mDepthMaxCm)
+        UVCCamera.setDepthEnabled(mDepthEnabled)
+
+        updateStatusHud()
+
+        mViewBinding.brightnessSb.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekParams.progressFloat)
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {
+                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekBar.getProgressFloat())
+            }
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                (getCurrentCamera() as? CameraUVC)?.setZoomScale(seekBar.getProgressFloat())
+                settingsPrefs.edit().putFloat(KEY_ZOOM_SCALE, seekBar.getProgressFloat()).apply()
+            }
+        })
+
+        val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
+        mViewBinding.brightnessSb.setProgress(lastZoom)
+        (getCurrentCamera() as? CameraUVC)?.setZoomScale(lastZoom)
+
+        updateAllButtonUI()
+        ensureYoloLoaded()
+        startDetectionLoop()
+        showTip(safeString(R.string.openedsuccess, "已打开"))
+    }
+
+    /**
+     * 确保 YOLO 模型已加载（幂等）：模型名/输入尺寸变化时才重新 initYolo，
+     * 避免重复加载导致内存上涨与卡顿。
+     */
+    private fun ensureYoloLoaded() {
+        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+
+        val inferredSize = inferInputSize(modelName)
+        if (inferredSize != mInputSize) {
+            mInputSize = inferredSize
+            settingsPrefs.edit().putInt(KEY_INPUT_SIZE, inferredSize).apply()
+        }
+        try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
+        Logger.i(TAG, "ensureYoloLoaded: model=$modelName inputSize=$mInputSize")
+
+        if (modelName == mLoadedModelName && UVCCamera.getCurrentModel() == modelName) {
+            val classes = try { UVCCamera.getClassNames().toList() } catch (_: Throwable) { emptyList() }
+            // ★ 只在"该模型从未保存过类别选择"时默认全选；
+            //   用户手动清空（保存为空串）后不再自动恢复
+            if (classes.isNotEmpty() && !settingsPrefs.contains(classKeyFor(modelName))) {
+                mSelectedClasses.addAll(classes)
+                saveSelectedClasses()
+            }
+            return
+        }
+
+        Thread {
+            // ★ 先取该模型的已保存选择：contains=true 表示用户选择过（空串=用户主动清空）
+            val classKey = classKeyFor(modelName)
+            val hasSaved = settingsPrefs.contains(classKey)
+            val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val ok = try { UVCCamera.initYolo(modelName) }
+            catch (t: Throwable) { Logger.e(TAG, "initYolo failed", t); false }
+            mMainHandler.post {
+                if (!isAdded || isDetached) return@post
+                if (ok) {
+                    mLoadedModelName = modelName
+                    val classes = try { UVCCamera.getClassNames().toList() }
+                    catch (_: Throwable) { emptyList() }
+                    if (classes.isNotEmpty()) {
+                        mSelectedClasses.clear()
+                        if (hasSaved) {
+                            mSelectedClasses.addAll(savedSet.intersect(classes.toSet()))
+                        } else {
+                            mSelectedClasses.addAll(classes)
+                        }
+                        saveSelectedClasses()
+                    }
+                    updateAllButtonUI()
+                } else {
+                    showTip("YOLO 加载失败: $modelName", isError = true, durationMs = 3500L)
+                }
+            }
+        }.start()
+    }
+
+    /**
+     * 启动检测循环：按固定间隔把当前帧的识别/运动/水深结果刷新到 HUD 与识别框。
+     * 仅在页面可见且相机已打开时运行。
+     */
+    private fun startDetectionLoop() {
+        stopDetectionLoop()
+        val worker = ensureDetectWorker()
+        mDetectRunnable = object : Runnable {
+            override fun run() {
+                worker.post {
+                    if (!isAdded || isDetached) return@post
+                    val snapshot = try {
+                        DetectionSnapshot(
+                            motionLevel = UVCCamera.getMotionLevel(),
+                            depthCm = UVCCamera.getDepthCm(),
+                            isWater = UVCCamera.isWater(),
+                            waterConf = UVCCamera.getWaterConfidence(),
+                            waterTurb = UVCCamera.getWaterTurbidity(),
+                            rawDetections = UVCCamera.getDetections() ?: ""
+                        )
+                    } catch (t: Throwable) {
+                        Logger.e(TAG, "collect snapshot failed", t)
+                        return@post
+                    }
+                    mMainHandler.post {
+                        if (!isAdded || isDetached) return@post
+                        applyDetections(snapshot)
+                    }
+                }
+                mDetectHandler.postDelayed(this, 250L)
+            }
+        }
+        mDetectHandler.post(mDetectRunnable!!)
+    }
+
+    /** 停止检测循环（页面销毁/相机关闭时调用） */
+    private fun stopDetectionLoop() {
+        mDetectRunnable?.let { mDetectHandler.removeCallbacks(it) }
+        mDetectRunnable = null
+        mDetectWorkerHandler?.removeCallbacksAndMessages(null)
+    }
+    /**
+     * 应用一次检测快照：刷新 HUD 的识别列表/运动强度/水深/水质信息，
+     * 并在开启自动录像时判断是否触发阈值。
+     *
+     * @param snapshot 后台线程采集的一帧检测结果
+     */
+    private fun applyDetections(snapshot: DetectionSnapshot) {
+        if (!isViewAlive()) return
+
+        // ---- 收集 YOLO 命中类别（用于触发自动记录）----
+        val hitClasses = mutableListOf<String>()
+        if (mRecognizeEnabled) {
+            val raw = snapshot.rawDetections
+            if (raw.isNotEmpty()) {
+                raw.split("\n").forEach { line ->
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty()) return@forEach
+                    val label = trimmed.substringBefore(" x").trim()
+                    if (label.isNotEmpty() && label in mSelectedClasses) {
+                        hitClasses.add(label)
+                    }
+                }
+            }
+        }
+
+        // ---- 更新 HUD 结构化数据 ----
+        val hud = mViewBinding.statusHudView
+
+        // 摄像头源
+        // 摄像头源
+        hud.cameraSources = CameraSource.values().map { it.label }
+        hud.currentSourceIndex = mSource.ordinal
+
+        // YOLO
+        hud.yoloEnabled = mRecognizeEnabled
+        hud.yoloData = snapshot.rawDetections
+
+        // 消息到点自动清空（showTip / showLoading 设置的 message）
+        if (System.currentTimeMillis() >= mTipUntil && hud.message != null) {
+            hud.message = null
+        }
+
+        // 运动 / 水深（原有开关同步）
+        hud.motionEnabled = mMotionEnabled
+        hud.depthEnabled = mDepthEnabled
+        hud.threshold = mMotionThreshold
+
+        // ---- 自动记录触发：YOLO 命中类别 ----
+        if (hitClasses.isNotEmpty() && mAutoRecordEnabled && !isCapturingVideoOrAudio) {
+            val now = System.currentTimeMillis()
+            if (now - mLastAutoRecordTime >= AUTO_RECORD_COOLDOWN_MS) {
+                mLastAutoRecordTime = now
+                playAlarm()
+                autoRecord("识别到 ${hitClasses.joinToString(",")}")
+            }
+        }
+
+        // ---- 自动记录触发：运动检测 ----
+        if (mMotionEnabled && mAutoRecordEnabled) {
+            if (snapshot.motionLevel >= mMotionThreshold) {
+                val now = System.currentTimeMillis()
+                if (now - mLastAutoRecordTime >= AUTO_RECORD_COOLDOWN_MS
+                    && !isCapturingVideoOrAudio
+                    && (mSource != CameraSource.USB || isCameraOpened())) {
+                    mLastAutoRecordTime = now
+                    playAlarm()
+                    autoRecord("运动检测 ${(snapshot.motionLevel * 100).toInt()}%")
+                }
+            }
+        }
+
+        if (mSource != CameraSource.USB) mPhoneOverlay?.refresh()
+        if (mDepthEnabled) updateDepthButtonUI()
+        if (mMotionEnabled) updateMotionButtonUI()
+        updateCaptureViewUI(snapshot.depthCm, snapshot.motionLevel)
+    }
+    /** 刷新 HUD 上摄像头胶囊组的选中态（USB/后置/前置） */
+    private fun updateSourceButtonUI() {
+        if (!isViewAlive()) return
+        mViewBinding.statusHudView.apply {
+            cameraSources = CameraSource.values().map { it.label }
+            currentSourceIndex = mSource.ordinal
+        }
+    }
+
+    /** 把当前开关/模型/状态同步到顶部 HUD（YOLO/运动/水深/透明度等） */
+    private fun updateStatusHud() {
+        if (!isViewAlive()) return
+        val hud = mViewBinding.statusHudView
+        hud.threshold = mMotionThreshold
+        hud.motionEnabled = mMotionEnabled
+        hud.depthEnabled = mDepthEnabled
+        hud.cameraSources = CameraSource.values().map { it.label }
+        hud.currentSourceIndex = mSource.ordinal
+        // ★ 始终同步 YOLO 的真实开关状态
+        hud.yoloEnabled = mRecognizeEnabled
+    }
+
+
+    /**
+     * 切换摄像头源（USB / 手机后置 / 手机前置）。
+     * 先关闭旧源再打开新源，并持久化选择；force=false 且源未变时直接返回。
+     *
+     * @param src 目标摄像头源
+     * @param force true=强制重开（用于重试/恢复）
+     */
+    private fun applySource(src: CameraSource, force: Boolean) {
+        if (!force && src == mSource) return
+        if (isViewAlive()) {
+            mTipUntil = Long.MAX_VALUE
+            mViewBinding.uvcLogoIv.visibility = View.VISIBLE
+            mViewBinding.statusHudView.messageColor = COLOR_NEUTRAL
+            mViewBinding.statusHudView.message = "[${mSource.label}→${src.label}] 正在切换…"
+        }
+
+        val oldSource = mSource
+        when (oldSource) {
+            CameraSource.USB -> closeUsbCamera()
+            else -> closePhoneCamera()
+        }
+
+        mSource = src
+        settingsPrefs.edit().putInt(KEY_CAMERA_SOURCE, src.ordinal).apply()
+        updateSourceButtonUI()
+
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached) return@postDelayed
+            if (mSource != src) return@postDelayed
+            when (src) {
+                CameraSource.USB -> openUsbCamera()
+                CameraSource.PHONE_BACK -> openPhoneCamera(front = false)
+                CameraSource.PHONE_FRONT -> openPhoneCamera(front = true)
+            }
+            // ★ 3s → 6s：USB 授权 + 相机初始化可能更慢，留足时间
+            mMainHandler.postDelayed({
+                if (!isAdded || isDetached) return@postDelayed
+                if (mSource != src) return@postDelayed
+                val isOpen = when (src) {
+                    CameraSource.USB -> isCameraOpened()
+                    else -> mPhoneCamera?.isPreviewing == true
+                }
+                if (!isOpen) {
+                    val failed = src
+                    mSource = oldSource
+                    settingsPrefs.edit().putInt(KEY_CAMERA_SOURCE, oldSource.ordinal).apply()
+                    updateSourceButtonUI()
+                    updateAllButtonUI()
+                    showTip("切换到 ${failed.label} 失败，正在返回 ${oldSource.label}…",
+                        isError = true, durationMs = 3000L)
+
+                    mMainHandler.postDelayed({
+                        if (!isAdded || isDetached) return@postDelayed
+                        if (mSource != oldSource) return@postDelayed
+                        when (oldSource) {
+                            CameraSource.USB -> openUsbCamera()
+                            CameraSource.PHONE_BACK -> openPhoneCamera(front = false)
+                            CameraSource.PHONE_FRONT -> openPhoneCamera(front = true)
+                        }
+                    }, 300L)
+                }
+            }, SWITCH_CHECK_DELAY_MS)   // ★ 3000 → 6000
+        }, SWITCH_DELAY_MS)
+    }
+    /** 关闭 USB（UVC）摄像头并清理预览容器与多路相机注册 */
+    private fun closeUsbCamera() {
+        try {
+            val dev = getCurrentCamera()?.getUsbDevice()
+            if (dev != null) mSavedUsbDevice = dev
+        } catch (_: Throwable) {}
+        try { closeCamera() } catch (_: Throwable) {}
+        try { unRegisterMultiCamera() } catch (_: Throwable) {}
+        clearAllCameraViews()
+    }
+
+    /**
+     * 打开 USB 摄像头：注册 USB 监听 → 轮询等待设备插入 → 触发打开流程。
+     * 依次尝试 3 次延时检测，提高热插拔/授权弹窗场景下的打开成功率。
+     */
+    private fun openUsbCamera() {
+        showLoading("正在请求 USB 授权…\n如弹出系统窗口请点「允许」")
+        try { registerMultiCamera() } catch (_: Throwable) {}
+
+        // ① 首次尝试：2.5s 后（给用户点「允许」的反应时间）
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached) return@postDelayed
+            if (mSource != CameraSource.USB) return@postDelayed
+            if (isCameraOpened()) return@postDelayed
+            doOpenUsbManual(0)
+        }, 2500L)
+
+        // ② 8s 后仍未打开 → 换更友好的提示（不放弃，继续等到 15s）
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached) return@postDelayed
+            if (mSource != CameraSource.USB) return@postDelayed
+            if (isCameraOpened()) return@postDelayed
+            showLoading("仍在等待 USB 授权…\n若系统弹窗已出现，请点「允许」；\n若授权已允许但无画面，请重新插拔摄像头")
+        }, 8000L)
+
+        // ③ 15s 兜底提示
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached) return@postDelayed
+            if (mSource != CameraSource.USB) return@postDelayed
+            if (isCameraOpened()) return@postDelayed
+            showLoading("USB 仍未响应\n请检查：\n① 是否已允许 USB 权限\n② 摄像头是否插稳\n③ 尝试重新插拔后切换来源")
+        }, 15000L)
+    }
+    /**
+     * 手动打开 USB 相机的重试逻辑（按设备列表逐个尝试）。
+     *
+     * @param retry 剩余重试次数
+     */
+    private fun doOpenUsbManual(retry: Int) {
+        if (!isAdded || isDetached) return
+        if (mSource != CameraSource.USB) return
+        if (isCameraOpened()) return
+
+        val device = mSavedUsbDevice
+        if (device == null) {
+            // 设备还没识别到（刚插入 / 权限未授予）
+            if (retry < MAX_USB_RETRY) {                         // ★ 3 → MAX_USB_RETRY(5)
+                showLoading("等待 USB 设备连接…\n(重试 ${retry + 1}/$MAX_USB_RETRY)")
+                mMainHandler.postDelayed(
+                    { doOpenUsbManual(retry + 1) },
+                    USB_RETRY_INTERVAL_MS                        // ★ 800 → 2000ms
+                )
+            } else {
+                showLoading("未发现 USB 摄像头\n请插入摄像头后重新选择来源")
+                showTip("未发现 USB 摄像头，请重新插拔", isError = true)
+            }
+            return
+        }
+
+        try {
+            showLoading("正在打开 USB 摄像头…\n如弹出授权窗口请点「允许」")
+            switchCamera(device)
+        } catch (e: Throwable) {
+            if (retry < MAX_USB_RETRY) {
+                showLoading("USB 打开重试中 (${retry + 1}/$MAX_USB_RETRY)…")
+                mMainHandler.postDelayed(
+                    { doOpenUsbManual(retry + 1) },
+                    USB_RETRY_INTERVAL_MS                        // ★ 同上
+                )
+            } else {
+                showLoading("USB 摄像头打开失败\n请重新插拔或检查授权")
+                showTip("打开 USB 失败，请重新插拔并授权", isError = true)
+            }
+        }
+    }
+
+    /**
+     * 打开手机摄像头（前置/后置）：创建 TextureView 预览 + 识别框叠层。
+     *
+     * @param front true=前置，false=后置
+     */
+    private fun openPhoneCamera(front: Boolean) {
+        clearAllCameraViews()
+
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+
+        val container = mViewBinding.cameraViewContainer
+
+        val tv = TextureView(ctx)
+        val overlay = DetectionOverlayView(ctx).apply {
+            frameWidth = PhoneCameraController.DETECT_W
+            frameHeight = PhoneCameraController.DETECT_H
+            mirrored = front
+            recognizeEnabled = mRecognizeEnabled
+            depthEnabled = mDepthEnabled
+        }
+        container.addView(tv, ViewGroup.LayoutParams(-1, -1))
+        container.addView(overlay, ViewGroup.LayoutParams(-1, -1))
+
+        mPhonePreviewTv = tv
+        mPhoneOverlay = overlay
+
+        mPhoneCapture = PhoneCameraCaptureHelper(ctx).also { it.attach(tv) }
+
+        showLoading("正在打开…")
+
+        mPhoneCamera = PhoneCameraController(ctx, tv).also { c ->
+            c.onCameraOpened = {
+                hideLoading()
+
+                val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+                mInputSize = inferInputSize(modelName)
+                settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
+                try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
+                Logger.i(TAG, "phone camera opened: model=$modelName inputSize=$mInputSize")
+
+                UVCCamera.setRecognizeEnabled(mRecognizeEnabled)
+                UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
+                UVCCamera.setMotionEnabled(mMotionEnabled)
+                UVCCamera.setMotionThreshold(mMotionThreshold)
+                UVCCamera.setDepthEnabled(mDepthEnabled)
+                UVCCamera.setDepthMaxCm(mDepthMaxCm)
+
+                overlay.frameWidth = c.detectWidth
+                overlay.frameHeight = c.detectHeight
+                overlay.mirrored = front
+                overlay.refresh()
+
+                ensureYoloLoaded()
+
+                mMainHandler.post {
+                    if (!isAdded || isDetached) return@post
+                    updateAllButtonUI()
+                    startPhoneRefreshLoop()
+                    startDetectionLoop()
+                }
+
+                if (isViewAlive()) {
+                    mViewBinding.brightnessSb.setOnSeekChangeListener(object : OnSeekChangeListener {
+                        override fun onSeeking(seekParams: SeekParams) {
+                            mPhoneCapture?.setZoom(seekParams.progressFloat)
+                        }
+                        override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {
+                            mPhoneCapture?.setZoom(seekBar.getProgressFloat())
+                        }
+                        override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                            mPhoneCapture?.setZoom(seekBar.getProgressFloat())
+                            settingsPrefs.edit()
+                                .putFloat(KEY_ZOOM_SCALE, seekBar.getProgressFloat()).apply()
+                        }
+                    })
+                    val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
+                    mViewBinding.brightnessSb.setProgress(lastZoom)
+                    mPhoneCapture?.setZoom(lastZoom)
+
+                    showTip("已打开")
+                }
+            }
+            c.onCameraClosed = { stopPhoneRefreshLoop() }
+            c.onError = { msg ->
+                showLoading("错误\n$msg")
+                showTip("错误: $msg", isError = true, durationMs = 3500L)
+            }
+            c.start(front)
+        }
+
+        mViewBinding.cameraViewContainer.post {
+            if (mSource != CameraSource.USB) {
+                applyPhoneRotation((mRateCnt % 4) * 90)
+            }
+        }
+    }
+
+    /**
+     * 应用手机预览旋转角（0/90/180/270），同时同步识别框坐标变换。
+     *
+     * @param angle 目标旋转角度
+     */
+    private fun applyPhoneRotation(angle: Int) {
+        val tv = mPhonePreviewTv ?: return
+        val overlay = mPhoneOverlay ?: return
+        val parent = tv.parent as? ViewGroup ?: return
+
+        val pw = parent.width
+        val ph = parent.height
+        if (pw <= 0 || ph <= 0) {
+            parent.post { applyPhoneRotation(angle) }
+            return
+        }
+
+        val normalized = ((angle % 360) + 360) % 360
+        val swap = (normalized == 90 || normalized == 270)
+
+        fun applyTo(v: View) {
+            v.rotation = normalized.toFloat()
+            val lp = v.layoutParams
+            if (swap) {
+                lp.width  = ph
+                lp.height = pw
+                v.translationX = (pw - ph) / 2f
+                v.translationY = (ph - pw) / 2f
+            } else {
+                lp.width  = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                v.translationX = 0f
+                v.translationY = 0f
+            }
+            v.layoutParams = lp
+            v.requestLayout()
+        }
+
+        applyTo(tv)
+        applyTo(overlay)
+    }
+
+    /** 关闭手机摄像头并停止刷新循环 */
+    private fun closePhoneCamera() {
+        stopPhoneRefreshLoop()
+        stopPhoneBurst()
+        try { mPhoneCapture?.detach() } catch (_: Throwable) {}
+        mPhoneCapture = null
+        try { mPhoneCamera?.close() } catch (_: Throwable) {}
+        mPhoneCamera = null
+        mPhonePreviewTv = null
+        mPhoneOverlay = null
+        clearAllCameraViews()
+        clearAllCameraState()
+    }
+
+    /** 启动手机预览刷新循环：周期拉取帧刷新 HUD/识别框 */
+    private fun startPhoneRefreshLoop() {
+        stopPhoneRefreshLoop()
+        mPhoneRefreshRunnable = object : Runnable {
+            override fun run() {
+                mPhoneOverlay?.apply {
+                    recognizeEnabled = mRecognizeEnabled
+                    depthEnabled = mDepthEnabled
+                    refresh()
+                }
+                mPhoneRefreshHandler.postDelayed(this, 250L)
+            }
+        }
+        mPhoneRefreshHandler.post(mPhoneRefreshRunnable!!)
+    }
+
+    /** 停止手机预览刷新循环 */
+    private fun stopPhoneRefreshLoop() {
+        mPhoneRefreshRunnable?.let { mPhoneRefreshHandler.removeCallbacks(it) }
+        mPhoneRefreshRunnable = null
+    }
+
+    /** 切换 AI 识别开关（持久化并同步到 HUD/按钮） */
+    private fun toggleRecognize() {
+        mRecognizeEnabled = !mRecognizeEnabled
+        UVCCamera.setRecognizeEnabled(mRecognizeEnabled)
+        (getCurrentCamera() as? CameraUVC)?.setRecognizeEnabled(mRecognizeEnabled)
+        saveSwitchState(KEY_RECOGNIZE_ENABLED, mRecognizeEnabled)
+        mPhoneOverlay?.recognizeEnabled = mRecognizeEnabled
+        updateRecognizeButtonUI()
+        updateStatusHud()
+        updateCaptureViewUI()
+        // ★ 新增：即时同步 HUD 的 YOLO toggle 状态，不等轮询
+        if (isViewAlive()) {
+            mViewBinding.statusHudView.yoloEnabled = mRecognizeEnabled
+            if (!mRecognizeEnabled) {
+                mViewBinding.statusHudView.yoloData = ""
+            }
+        }
+        showTip(if (mRecognizeEnabled) "已开启识别" else "已关闭识别")
+    }
+
+    /** 刷新“识别”按钮选中态与圆点指示 */
+    private fun updateRecognizeButtonUI() {
+        if (!isViewAlive()) return
+        val btn = mViewBinding.recordVideoModeTv
+        btn.text = if (mRecognizeEnabled) "识别 ●" else "识别 ○"
+        btn.setTextColor(if (mRecognizeEnabled) 0xFF00E676.toInt() else 0xFFD7DAE1.toInt())
+        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO)
+    }
+
+    /** 切换运动检测开关（持久化并同步到 HUD/按钮） */
+    private fun toggleMotion() {
+        mMotionEnabled = !mMotionEnabled
+        UVCCamera.setMotionThreshold(mMotionThreshold)
+        UVCCamera.setMotionEnabled(mMotionEnabled)
+        (getCurrentCamera() as? CameraUVC)?.setMotionThreshold(mMotionThreshold)
+        (getCurrentCamera() as? CameraUVC)?.setMotionEnabled(mMotionEnabled)
+        saveSwitchState(KEY_MOTION_ENABLED, mMotionEnabled)
+        updateMotionButtonUI()
+        updateStatusHud()
+        updateCaptureViewUI()
+        showTip(if (mMotionEnabled) "已开启运动检测" else "已关闭运动检测")
+    }
+
+    /** 刷新“运动”按钮选中态 */
+    private fun updateMotionButtonUI() {
+        if (!isViewAlive()) return
+        val btn = mViewBinding.recordAudioModeTv
+        btn.text = if (mMotionEnabled) "运动 ●" else "运动 ○"
+        btn.setTextColor(if (mMotionEnabled) 0xFF00E676.toInt() else 0xFFD7DAE1.toInt())
+        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO)
+    }
+
+    /**
+     * 切换自动录像开关：开启后按设定时长录制，触发后自动停止。
+     * 状态会持久化，下次启动自动恢复。
+     */
+    private fun toggleAutoRecord() {
+        mAutoRecordEnabled = !mAutoRecordEnabled
+        saveSwitchState(KEY_AUTO_RECORD_ENABLED, mAutoRecordEnabled)
+        updateAutoRecordButtonUI()
+        showTip(if (mAutoRecordEnabled) "已开启自动记录" else "已关闭自动记录")
+    }
+
+    /** 刷新“录像”开关按钮的图标/选中态 */
+    private fun updateAutoRecordButtonUI() {
+        if (!isViewAlive()) return
+        val btn = mViewBinding.lensFacingBtn1
+        if (mAutoRecordEnabled) {
+            btn.text = "●\n记录"
+            btn.setTextColor(0xFF00E676.toInt())
+            btn.setBackgroundResource(R.drawable.bg_rec_toggle_on)
+        } else {
+            btn.text = "○\n记录"
+            btn.setTextColor(0xFFD7DAE1.toInt())
+            btn.setBackgroundResource(R.drawable.bg_rec_toggle_off)
+        }
+    }
+
+    /** 切换水深估算开关（持久化并同步到 HUD/按钮） */
+    private fun toggleDepth() {
+        mDepthEnabled = !mDepthEnabled
+        UVCCamera.setDepthMaxCm(mDepthMaxCm)
+        UVCCamera.setDepthEnabled(mDepthEnabled)
+        (getCurrentCamera() as? CameraUVC)?.setDepthMaxCm(mDepthMaxCm)
+        (getCurrentCamera() as? CameraUVC)?.setDepthEnabled(mDepthEnabled)
+        saveSwitchState(KEY_DEPTH_ENABLED, mDepthEnabled)
+        mPhoneOverlay?.depthEnabled = mDepthEnabled
+        updateDepthButtonUI()
+        updateStatusHud()
+        updateCaptureViewUI()
+        showTip(if (mDepthEnabled) "已开启水深检测" else "已关闭水深检测")
+    }
+
+    /** 刷新“水深”按钮选中态 */
+    private fun updateDepthButtonUI() {
+        if (!isViewAlive()) return
+        val btn = mViewBinding.mutilBtn
+        btn.text = if (mDepthEnabled) "水深 ●" else "水深 ○"
+        btn.setTextColor(if (mDepthEnabled) 0xFF00BFFF.toInt() else 0xFFD7DAE1.toInt())
+        updateButtonDot(btn, mCameraMode == CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA)
+    }
+
+    /**
+     * 更新按钮下方的小圆点指示（蓝点=选中，透明=未选中）。
+     *
+     * @param tv 目标 TextView 按钮
+     * @param isSelected 是否选中
+     */
+    private fun updateButtonDot(tv: TextView, isSelected: Boolean) {
+        val res = if (isSelected) R.mipmap.camera_preview_dot_blue
+        else R.drawable.camera_bottom_dot_transparent
+        TextViewCompat.setCompoundDrawablesRelativeWithIntrinsicBounds(tv, 0, 0, 0, res)
+        tv.compoundDrawablePadding = 5
+    }
+
+    /**
+     * “水平”按钮动作：USB 源下循环切换画面旋转 0/90/180/270 度。
+     */
+    private fun routeCameraAction() {
+        if (mRateCnt > 3) mRateCnt = 0
+
+        if (mSource == CameraSource.USB) {
+            when (mRateCnt) {
+                0 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_0)
+                1 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_90)
+                2 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_180)
+                3 -> (getCurrentCamera() as? CameraUVC)?.setRotateType(RotateType.ANGLE_270)
+            }
+        } else {
+            applyPhoneRotation(mRateCnt * 90)
+        }
+
+        mRateCnt++
+        updateRouteButtonUI()
+    }
+
+    /** 刷新“水平”按钮的选中态与旋转角度提示 */
+    private fun updateRouteButtonUI() {
+        if (!isViewAlive()) return
+        val btn = mViewBinding.routeCameraBtn
+        val angle = when (mRateCnt % 4) { 0 -> 0; 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
+        btn.text = when (angle) {
+            0 -> "水平"; 90 -> "竖直"; 180 -> "倒转"; 270 -> "反向"; else -> "水平"
+        }
+        updateCaptureViewUI()
+    }
+
+    /**
+     * 刷新底部拍摄按钮/HUD 的实时参数（水深、运动强度）。
+     *
+     * @param depthCmIn 水深（厘米），null 时自动读取
+     * @param motionLevelIn 运动强度，null 时自动读取
+     */
+    private fun updateCaptureViewUI(depthCmIn: Float? = null, motionLevelIn: Float? = null) {
+        if (!isViewAlive()) return
+        val angle = when (mRateCnt % 4) { 0 -> 0; 1 -> 90; 2 -> 180; 3 -> 270; else -> 0 }
+        mViewBinding.captureBtn.setRouteAngle(angle)
+        // ★ 轮询路径已拿到 snapshot 时不再重复调 JNI（applyDetections 每 250ms 一次）
+        val depthCm = depthCmIn ?: try { UVCCamera.getDepthCm() } catch (_: Throwable) { 0f }
+        val motionLevel = motionLevelIn ?: try { UVCCamera.getMotionLevel() } catch (_: Throwable) { 0f }
+        mViewBinding.captureBtn.setDepthCm(if (mDepthEnabled) depthCm else 0f)
+        mViewBinding.captureBtn.setMotionLevel(if (mMotionEnabled) motionLevel else 0f)
+        mViewBinding.captureBtn.setRecognizeEnabled(mRecognizeEnabled)
+        mViewBinding.captureBtn.setMotionEnabled(mMotionEnabled)
+        mViewBinding.captureBtn.setDepthEnabled(mDepthEnabled)
+    }
+
+    /** 一次性刷新所有开关键/模式键的 UI 状态（初始化时调用） */
+    private fun updateAllButtonUI() {
+        if (!isViewAlive()) return
+        updateRecognizeButtonUI()
+        updateMotionButtonUI()
+        updateDepthButtonUI()
+        updateRouteButtonUI()
+        updateAutoRecordButtonUI()
+        updateStatusHud()
+        updateCaptureViewUI()
+    }
+
+    /**
+     * 触发自动录像：非倒计时、非录制中才响应；带冷却时间避免频繁触发。
+     *
+     * @param reason 触发原因（运动/水深），用于日志与提示
+     */
+    private fun autoRecord(reason: String) {
+        if (isCapturingVideoOrAudio) return
+
+        if (mSource == CameraSource.USB) {
+            if (!isCameraOpened()) return
+            if (mCameraMode != CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO) {
+                mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+                if (isViewAlive()) {
+                    mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+                }
+                updateCameraModeSwitchUI()
+            }
+            captureVideoStart(object : ICaptureCallBack {
+                override fun onBegin() {
+                    isCapturingVideoOrAudio = true
+                    if (!isViewAlive()) return
+                    mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.DOING)
+                    mViewBinding.modeSwitchLayout.visibility = View.GONE
+                    mViewBinding.albumPreviewIv.visibility = View.GONE
+                    mViewBinding.lensFacingBtn1.visibility = View.GONE
+                    mViewBinding.recTimerLayout.visibility = View.VISIBLE
+                    startMediaTimer()
+                    val sec = (mAutoRecordDurationMs / 1000L).toInt()
+                    showTip("$reason，开始自动录像 ${sec}s", durationMs = 3000L)
+                    mAutoRecordTimer?.cancel()
+                    mAutoRecordTimer = Timer()
+                    mAutoRecordTimer?.schedule(object : TimerTask() {
+                        override fun run() {
+                            mMainHandler.post { if (isCapturingVideoOrAudio) captureVideoStop() }
+                        }
+                    }, mAutoRecordDurationMs)
+                }
+                override fun onError(error: String?) {
+                    showTip(error ?: "自动录像失败", isError = true)
+                    isCapturingVideoOrAudio = false
+                    if (!isViewAlive()) return
+                    mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                    stopMediaTimer()
+                }
+                override fun onComplete(path: String?) {
+                    isCapturingVideoOrAudio = false
+                    if (isViewAlive()) {
+                        mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                        mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+                        mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+                        mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+                        mViewBinding.recTimerLayout.visibility = View.GONE
+                    }
+                    stopMediaTimer()
+                    mMainHandler.postDelayed({
+                        if (isAdded && !isDetached) showRecentMedia()
+                    }, MEDIA_STORE_DELAY_MS)
+                    showTip("自动录像完成")
+                }
+            })
+            return
+        }
+
+        if (mPhoneCamera?.isPreviewing != true) return
+        mPhoneBurstMaxMs = 3000L
+        startPhoneBurst(reason)
+    }
+
+    /** 播放上鱼报警音（自动录像触发时调用） */
+    private fun playAlarm() {
+        val ctx = context ?: return
+        try {
+            stopAlarm()
+            mAlarmPlayer = MediaPlayer.create(ctx, R.raw.alarm)
+            mAlarmPlayer?.setOnCompletionListener { stopAlarm() }
+            mAlarmPlayer?.start()
+        } catch (e: Throwable) { Logger.e(TAG, "播放声音失败", e) }
+    }
+
+    /** 停止报警音并释放 MediaPlayer 资源 */
+    private fun stopAlarm() {
+        try {
+            mAlarmPlayer?.let {
+                if (it.isPlaying) it.stop()
+                it.release()
+            }
+        } catch (_: Throwable) {
+        } finally { mAlarmPlayer = null }
+    }
+
+    /**
+     * 打开“识别设置”弹窗：模型选择、输入尺寸、置信度阈值、跟踪类别多选。
+     * 所有修改即时生效并持久化到本地。
+     */
+    private fun showRecognizeSettingsDialog() {
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_recognize_settings, null)
+
+        val grid            = view.findViewById<GridLayout>(R.id.classGrid)
+        val seekBar         = view.findViewById<IndicatorSeekBar>(R.id.confidenceSeekBar)
+        val valueTv         = view.findViewById<TextView>(R.id.confidenceValueTv)
+        val currentModelTv  = view.findViewById<TextView>(R.id.currentModelTv)
+        val currentSizeTv   = view.findViewById<TextView>(R.id.currentSizeTv)
+        val switchModelBtn  = view.findViewById<TextView>(R.id.switchModelBtn)
+        val switchSizeBtn   = view.findViewById<TextView>(R.id.switchSizeBtn)
+        val selectAllBtn    = view.findViewById<TextView>(R.id.selectAllBtn)
+        val clearAllBtn     = view.findViewById<TextView>(R.id.clearAllBtn)
+        val dialogCancelBtn = view.findViewById<TextView>(R.id.dialogCancelBtn)
+        val dialogConfirmBtn= view.findViewById<TextView>(R.id.dialogConfirmBtn)
+
+        val dialog = android.app.Dialog(ctx)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setContentView(view)
+        dialog.setCanceledOnTouchOutside(true)
+
+        dialog.window?.apply {
+            setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
+            )
+            val w = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+            setLayout(w, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            setDimAmount(0.45f)
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+
+        view.clipToOutline = true
+        currentSizeTv?.text = mInputSize.toString()
+
+        fun rebuildClassGrid() {
+            val classes = ALL_RECOGNIZE_CLASSES
+            grid.removeAllViews()
+            grid.columnCount = 2
+
+            val density = resources.displayMetrics.density
+            val margin = (4 * density).toInt()
+            val padH = (16 * density).toInt()
+            val padV = (0 * density).toInt()
+            val minH = (42 * density).toInt()
+
+            val chipTextColors = android.content.res.ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(
+                    Color.parseColor("#FFFFFF"),
+                    Color.parseColor("#1C1C1E")
+                )
+            )
+
+            for (className in classes) {
+                val cb = CheckBox(ctx).apply {
+                    text = className
+                    textSize = 14f
+                    buttonDrawable = null
+                    gravity = Gravity.CENTER
+                    setTextColor(chipTextColors)
+                    isChecked = mSelectedClasses.contains(className)
+                    minHeight = minH
+                    setPadding(padH, padV, padH, padV)
+                    setBackgroundResource(R.drawable.bg_class_chip)
+                    layoutParams = GridLayout.LayoutParams().apply {
+                        width = 0
+                        columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                        setMargins(margin, margin, margin, margin)
+                    }
+                }
+                grid.addView(cb)
+            }
+            grid.requestLayout()
+        }
+
+        val currentModel = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { DEFAULT_MODEL }
+        currentModelTv.text = currentModel.ifEmpty { DEFAULT_MODEL }
+        rebuildClassGrid()
+
+        switchModelBtn?.setOnClickListener {
+            showModelPickerDialog(currentModelTv) {
+                rebuildClassGrid()
+                currentSizeTv?.text = mInputSize.toString()
+            }
+        }
+
+        switchSizeBtn?.setOnClickListener {
+            val sizes = arrayOf("320", "640")
+            val idx = sizes.indexOf(mInputSize.toString()).coerceAtLeast(0)
+            MaterialDialog(ctx).show {
+                title(text = "选择输入尺寸")
+                listItemsSingleChoice(items = sizes.toList(), initialSelection = idx) { _, index, _ ->
+                    val newSize = sizes[index].toInt()
+                    if (newSize == mInputSize) return@listItemsSingleChoice
+                    applyInputSize(newSize, currentModelTv, currentSizeTv) {
+                        rebuildClassGrid()
+                    }
+                }
+            }
+        }
+
+        selectAllBtn?.setOnClickListener {
+            for (i in 0 until grid.childCount) {
+                (grid.getChildAt(i) as? CheckBox)?.isChecked = true
+            }
+        }
+
+        clearAllBtn?.setOnClickListener {
+            for (i in 0 until grid.childCount) {
+                (grid.getChildAt(i) as? CheckBox)?.isChecked = false
+            }
+        }
+
+        val initProgress = (mRecognizeConfidence * 100).toInt().coerceIn(3, 95).toFloat()
+        seekBar.setProgress(initProgress)
+        valueTv.text = String.format("置信度阈值: %d%%", initProgress.toInt())
+
+        seekBar.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                valueTv.text = String.format("置信度阈值: %d%%", seekParams.progress)
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {}
+        })
+
+        dialogCancelBtn?.setOnClickListener { dialog.dismiss() }
+
+        dialogConfirmBtn?.setOnClickListener {
+            mSelectedClasses.clear()
+            for (i in 0 until grid.childCount) {
+                val cb = grid.getChildAt(i) as CheckBox
+                if (cb.isChecked) mSelectedClasses.add(cb.text.toString())
+            }
+            saveSelectedClasses()
+            mRecognizeConfidence = seekBar.progress / 100f
+            saveRecognizeConfidence()
+            UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
+            (getCurrentCamera() as? CameraUVC)?.setRecognizeConfidence(mRecognizeConfidence)
+
+            showTip(
+                if (mSelectedClasses.isEmpty()) "已清空类别，识别不会触发报警"
+                else "已选 ${mSelectedClasses.size} 类，置信度 ${seekBar.progress}%",
+                isError = mSelectedClasses.isEmpty()
+            )
+            dialog.dismiss()
+        }
+
+        dialog.show()
+    }
+
+    /**
+     * 应用新的 YOLO 输入尺寸（320/640）：重启识别会话并持久化。
+     *
+     * @param newSize 目标输入尺寸
+     * @param currentModelTv 弹窗中展示当前模型的 TextView（同步刷新文案）
+     */
+    private fun applyInputSize(newSize: Int,
+                               currentModelTv: TextView,
+                               currentSizeTv: TextView?,
+                               onSwitched: (() -> Unit)? = null) {
+        if (newSize == mInputSize) return
+        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        val baseName = modelName.removeSuffix("_320").removeSuffix("_640")
+        val newModelName = "${baseName}_${newSize}"
+        showTip("正在切换到 ${newSize} 输入 …", durationMs = 6000L)
+
+        Thread {
+            val ok = try {
+                UVCCamera.setInputSize(newSize)
+                UVCCamera.initYolo(newModelName)
+            } catch (t: Throwable) { Logger.e(TAG, "applyInputSize failed", t); false }
+
+            mMainHandler.post {
+                if (!isAdded || isDetached) return@post
+                if (!ok) {
+                    showTip("切换失败: 未找到 $newModelName.param", isError = true, durationMs = 5000L)
+                    return@post
+                }
+                mInputSize = newSize
+                mLoadedModelName = newModelName
+                settingsPrefs.edit()
+                    .putInt(KEY_INPUT_SIZE, newSize)
+                    .putString(KEY_CURRENT_MODEL, newModelName)
+                    .apply()
+
+                mSelectedClasses.clear()
+                val newClasses = try { UVCCamera.getClassNames().toList() }
+                catch (_: Throwable) { emptyList() }
+                if (newClasses.isNotEmpty()) {
+                    mSelectedClasses.addAll(newClasses)
+                    saveSelectedClasses()
+                }
+                currentModelTv.text = newModelName
+                currentSizeTv?.text = newSize.toString()
+                try { UVCCamera.clearDetections() } catch (_: Throwable) {}
+                updateAllButtonUI()
+                onSwitched?.invoke()
+                showTip("已切换到 ${newSize}", durationMs = 3000L)
+            }
+        }.start()
+    }
+
+    /**
+     * 弹出模型选择列表（扫描 assets 下内置模型）。
+     *
+     * @param currentModelTv 用于回显当前模型名称的 TextView
+     * @param onSwitched 切换成功后的回调（刷新类别列表等）
+     */
+    private fun showModelPickerDialog(currentModelTv: TextView, onSwitched: (() -> Unit)? = null) {
+        val ctx = context ?: return
+        val models = try { UVCCamera.listModels() } catch (_: Throwable) { emptyArray() }
+        if (models.isEmpty()) {
+            showTip("assets/ 下未发现任何模型", isError = true)
+            return
+        }
+        val currentName = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { "" }
+        val selectedIndex = models.indexOf(currentName).coerceAtLeast(0)
+
+        MaterialDialog(ctx).show {
+            title(text = "选择识别模型")
+            listItemsSingleChoice(items = models.toList(), initialSelection = selectedIndex) { _, index, _ ->
+                val chosen = models[index]
+                if (chosen == currentName) return@listItemsSingleChoice
+                switchModel(chosen, currentModelTv, onSwitched)
+            }
+        }
+    }
+
+    /**
+     * 切换 YOLO 模型：重新 initYolo、推断输入尺寸并刷新类别/置信度等状态。
+     *
+     * @param modelName 模型文件名（不含扩展名）
+     * @param currentModelTv 当前模型文案控件
+     * @param onSwitched 切换完成回调
+     */
+    private fun switchModel(modelName: String, currentModelTv: TextView, onSwitched: (() -> Unit)? = null) {
+        val inferredSize = inferInputSize(modelName)
+        try { UVCCamera.setInputSize(inferredSize) } catch (_: Throwable) {}
+        mInputSize = inferredSize
+
+        showTip("正在切换到模型 $modelName …", durationMs = 6000L)
+        Thread {
+            val ok = try { UVCCamera.initYolo(modelName) }
+            catch (t: Throwable) { Logger.e(TAG, "switchModel failed", t); false }
+
+            mMainHandler.post {
+                if (!isAdded || isDetached) return@post
+                if (!ok) {
+                    showTip("切换模型失败: $modelName", isError = true, durationMs = 3500L)
+                    return@post
+                }
+                mLoadedModelName = modelName
+                settingsPrefs.edit()
+                    .putString(KEY_CURRENT_MODEL, modelName)
+                    .putInt(KEY_INPUT_SIZE, mInputSize)
+                    .apply()
+
+                val newClasses = try { UVCCamera.getClassNames().toList() }
+                catch (_: Throwable) { emptyList() }
+
+                if (newClasses.isEmpty()) {
+                    mSelectedClasses.clear()
+                    showTip("模型 $modelName 无类别文件", isError = true, durationMs = 5000L)
+                } else {
+                    val classKey = classKeyFor(modelName)
+                    val hasSaved = settingsPrefs.contains(classKey)   // 保存过（可能为空=用户清空）
+                    val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
+                        .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                    mSelectedClasses.clear()
+                    if (hasSaved) {
+                        mSelectedClasses.addAll(savedSet.intersect(newClasses.toSet()))
+                    } else {
+                        mSelectedClasses.addAll(newClasses)
+                    }
+                    saveSelectedClasses()
+                }
+                mRecognizeConfidence = settingsPrefs.getFloat(confKeyFor(modelName), 0.15f)
+                try { UVCCamera.setRecognizeConfidence(mRecognizeConfidence) } catch (_: Throwable) {}
+                currentModelTv.text = modelName
+                try { UVCCamera.clearDetections() } catch (_: Throwable) {}
+                updateAllButtonUI()
+                onSwitched?.invoke()
+                showTip("已切换到 $modelName", durationMs = 3000L)
+            }
+        }.start()
+    }
+
+    /** 打开“运动检测设置”弹窗（灵敏度阈值调节） */
+    private fun showMotionSettingsDialog() {
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_motion_settings, null)
+        val titleTv = view.findViewById<TextView>(R.id.dialogTitleTv)
+        val seekBar = view.findViewById<IndicatorSeekBar>(R.id.motionSeekBar)
+        val valueTv = view.findViewById<TextView>(R.id.motionValueTv)
+        val hintTv  = view.findViewById<TextView>(R.id.hintTv)
+
+        titleTv.text = "数值越低越灵敏（拖动实时生效）"
+        hintTv.text = "1% ←        → 100%"
+        seekBar.setMin(1f); seekBar.setMax(100f)
+
+        val initProgress = (mMotionThreshold * 100).toInt().coerceIn(1, 100).toFloat()
+        seekBar.setProgress(initProgress)
+        valueTv.text = String.format("当前灵敏度: %d%%", initProgress.toInt())
+
+        seekBar.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                valueTv.text = String.format("当前灵敏度: %d%%", seekParams.progress)
+                val v = seekParams.progress / 100f
+                mMotionThreshold = v
+                UVCCamera.setMotionThreshold(v)
+                (getCurrentCamera() as? CameraUVC)?.setMotionThreshold(v)
+                if (isViewAlive()) {
+                    mViewBinding.statusHudView.threshold = v
+                }
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                saveMotionThreshold()
+                showTip(String.format("灵敏度已设为 %d%%", seekBar.progress))
+            }
+        })
+
+        AlertDialog.Builder(ctx)
+            .setTitle("运动灵敏度")
+            .setView(view)
+            .setPositiveButton("完成", null)
+            .show()
+    }
+
+    /** 打开“自动记录时长”选择弹窗（触发后录多久） */
+    private fun showAutoRecordDurationDialog() {
+        val ctx = context ?: return
+        if (!isViewAlive()) return
+        val view = LayoutInflater.from(ctx)
+            .inflate(R.layout.dialog_motion_settings, null)
+        val titleTv = view.findViewById<TextView>(R.id.dialogTitleTv)
+        val seekBar = view.findViewById<IndicatorSeekBar>(R.id.motionSeekBar)
+        val valueTv = view.findViewById<TextView>(R.id.motionValueTv)
+        val hintTv  = view.findViewById<TextView>(R.id.hintTv)
+
+        titleTv.text = "数值越大记录时间越长"
+        hintTv.text = "1 秒 ←      → 60 秒"
+        seekBar.setMax(60f); seekBar.setMin(1f)
+
+        val initSec = (mAutoRecordDurationMs / 1000L).toInt().coerceIn(1, 60).toFloat()
+        seekBar.setProgress(initSec)
+        valueTv.text = String.format("记录时长: %d 秒", initSec.toInt())
+
+        seekBar.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                valueTv.text = String.format("记录时长: %d 秒", seekParams.progress)
+                mAutoRecordDurationMs = seekParams.progress.toLong() * 1000L
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) {
+                saveAutoRecordDuration()
+                showTip("自动记录时长已设为 ${seekBar.progress} 秒")
+            }
+        })
+
+        AlertDialog.Builder(ctx)
+            .setTitle("自动记录时长")
+            .setView(view)
+            .setPositiveButton("完成", null)
+            .show()
+    }
+
+    /**
+     * 从本地设置（SharedPreferences）恢复全部开关/参数/摄像头源/模型等状态。
+     * 在 initData 阶段调用，保证重启后行为一致。
+     */
+    private fun loadAllSettings() {
+        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+
+        mInputSize = inferInputSize(model)
+        settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
+        try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
+        Logger.i(TAG, "loadAllSettings: model=$model inputSize=$mInputSize")
+
+        mSelectedClasses.clear()
+        val saved = settingsPrefs.getString(classKeyFor(model), "") ?: ""
+        if (saved.isNotEmpty()) {
+            saved.split(",").forEach {
+                val t = it.trim()
+                if (t.isNotEmpty()) mSelectedClasses.add(t)
+            }
+        }
+
+        mRecognizeConfidence = settingsPrefs.getFloat(confKeyFor(model), 0.15f)
+        mMotionThreshold = settingsPrefs.getFloat(KEY_MOTION_THRESHOLD, 0.35f)
+        if (mMotionThreshold in 0.001f..0.0999f) {
+            mMotionThreshold *= 10f
+            saveMotionThreshold()
+        }
+
+        mAutoRecordDurationMs = settingsPrefs.getLong(KEY_AUTO_RECORD_DURATION_MS, 10_000L)
+        mRecognizeEnabled = settingsPrefs.getBoolean(KEY_RECOGNIZE_ENABLED, true)
+        mMotionEnabled = settingsPrefs.getBoolean(KEY_MOTION_ENABLED, false)
+        mDepthEnabled = settingsPrefs.getBoolean(KEY_DEPTH_ENABLED, false)
+        mAutoRecordEnabled = settingsPrefs.getBoolean(KEY_AUTO_RECORD_ENABLED, false)
+    }
+
+    /** 持久化勾选的识别类别列表（逗号分隔） */
+    private fun saveSelectedClasses() {
+        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        settingsPrefs.edit()
+            .putString(classKeyFor(model), mSelectedClasses.joinToString(","))
+            .apply()
+    }
+
+    /** 持久化运动检测阈值 */
+    private fun saveMotionThreshold() {
+        settingsPrefs.edit().putFloat(KEY_MOTION_THRESHOLD, mMotionThreshold).apply()
+    }
+
+    /** 持久化识别置信度阈值 */
+    private fun saveRecognizeConfidence() {
+        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        settingsPrefs.edit().putFloat(confKeyFor(model), mRecognizeConfidence).apply()
+    }
+
+    /** 持久化自动录像时长（毫秒） */
+    private fun saveAutoRecordDuration() {
+        settingsPrefs.edit().putLong(KEY_AUTO_RECORD_DURATION_MS, mAutoRecordDurationMs).apply()
+    }
+
+    /**
+     * 持久化布尔型开关状态。
+     *
+     * @param key 设置键
+     * @param value 新状态
+     */
+    private fun saveSwitchState(key: String, value: Boolean) {
+        settingsPrefs.edit().putBoolean(key, value).apply()
+    }
+
+    /** 绑定底部模式切换栏（拍照/水平/录像/水深/录音）的点击事件 */
+    private fun switchLayoutClick() {
+        mViewBinding.takePictureModeTv.setOnClickListener {
+            mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
+            mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+            updateCameraModeSwitchUI()
+        }
+        mViewBinding.routeCameraBtn.setOnClickListener {
+            mCameraMode = CaptureMediaView.CaptureMode.MODE_ROUTE_CAMERA
+            mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+            routeCameraAction()
+            updateCameraModeSwitchUI()
+        }
+        mViewBinding.recordVideoModeTv.setOnClickListener {
+            mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO
+            mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+            toggleRecognize()
+            updateCameraModeSwitchUI()
+        }
+        // ★ 长按「识别」按钮：打开识别设置
+        mViewBinding.recordVideoModeTv.setOnLongClickListener {
+            showRecognizeSettingsDialog()
+            true
+        }
+        mViewBinding.mutilBtn.setOnClickListener {
+            mCameraMode = CaptureMediaView.CaptureMode.MODE_MUTIL_CAMERA
+            mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+            toggleDepth()
+            updateCameraModeSwitchUI()
+        }
+        mViewBinding.recordAudioModeTv.setOnClickListener {
+            mCameraMode = CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO
+            mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+            toggleMotion()
+            updateCameraModeSwitchUI()
+        }
+        mViewBinding.recordAudioModeTv.setOnLongClickListener {
+            showMotionSettingsDialog()
+            true
+        }
+        mViewBinding.lensFacingBtn1.setOnLongClickListener {
+            showAutoRecordDurationDialog()
+            true
+        }
+        updateCameraModeSwitchUI()
+        showRecentMedia()
+    }
+
+    /** 创建相机预览控件（TextureView，自动保持宽高比） */
+    override fun getCameraView(): IAspectRatio = AspectRatioTextureView(requireContext())
+    /** 预览控件容器（Fragment 布局中的 cameraViewContainer） */
+    override fun getCameraViewContainer(): ViewGroup = mViewBinding.cameraViewContainer
+
+    /** 加载 Fragment 根布局（ViewBinding 绑定入口） */
+    override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
+        mViewBinding = FragmentDemoBinding.inflate(inflater, container, false)
+        return mViewBinding.root
+    }
+
+    /** 预览画面居中显示 */
+    override fun getGravity(): Int = Gravity.CENTER
+
+    /**
+     * 拍摄按钮点击分发：根据当前模式（拍照/录像/录音等）走对应流程。
+     *
+     * @param mode 当前拍摄模式
+     */
+    override fun onViewClick(mode: CaptureMediaView.CaptureMode?) {
+        if (mSource != CameraSource.USB) {
+            handlePhoneCapture(mode)
+            return
+        }
+        if (!isCameraOpened()) {
+            showTip(safeString(R.string.cameranotworked, "摄像头未连接"), isError = true); return
+        }
+        when (mode) {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC -> captureImage()
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO -> captureAudio()
+            else -> captureVideo()
+        }
+    }
+
+    /**
+     * 手机源下的拍摄分发：拍照/录像走本地合成与连拍编码。
+     *
+     * @param mode 当前拍摄模式
+     */
+    private fun handlePhoneCapture(mode: CaptureMediaView.CaptureMode?) {
+        if (mPhoneCamera?.isPreviewing != true) {
+            showTip("预览未就绪", isError = true); return
+        }
+        when (mode) {
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC -> takePhonePhoto()
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO -> {
+                if (mPhoneBurstRunning) stopPhoneBurst()
+                else {
+                    mPhoneBurstMaxMs = mAutoRecordDurationMs
+                    startPhoneBurst("手动录像")
+                }
+            }
+            CaptureMediaView.CaptureMode.MODE_CAPTURE_AUDIO -> {
+                showTip("暂不支持单独录音", isError = true)
+            }
+            else -> {}
+        }
+    }
+
+    /**
+     * 手机拍照：抓取预览帧 → 叠加识别框/时间水印 → 写入系统相册（MediaStore）。
+     */
+    private fun takePhonePhoto() {
+        val tv = mPhonePreviewTv
+        if (tv == null || !tv.isAvailable) {
+            showTip("预览未就绪", isError = true); return
+        }
+        if (!isViewAlive()) return
+        mTakePictureTipView.show("", 100)
+        val bitmap = composePhonePhoto(tv)
+        if (bitmap == null) {
+            showTip("拍照失败", isError = true); return
+        }
+
+        val path = mPhoneCapture?.saveBitmapPublic(bitmap)
+
+        mMainHandler.post {
+            if (!isViewAlive()) return@post
+            if (!bitmap.isRecycled) {
+                mViewBinding.albumPreviewIv.canShowImageBorder = true
+                mViewBinding.albumPreviewIv.setImageBitmap(bitmap)
+            } else if (!path.isNullOrEmpty()) {
+                showRecentMediaByPath(path)
+            }
+        }
+
+        showTip(if (path.isNullOrEmpty()) "照片已保存（路径不可用）" else "照片已保存",
+            isError = path.isNullOrEmpty())
+    }
+
+    /**
+     * 手机录像（连拍模式）：周期性抓帧并编码为 MP4，结束时导出相册。
+     *
+     * @param reason 触发原因（手动/自动），用于日志
+     */
+    private fun startPhoneBurst(reason: String) {
+        if (mPhoneBurstRunning) return
+        val ctx = context ?: return
+        val tv = mPhonePreviewTv ?: return
+        if (!tv.isAvailable) return
+        if (!isViewAlive()) return
+
+        val rawW = tv.width
+        val rawH = tv.height
+        if (rawW <= 0 || rawH <= 0) {
+            showTip("预览尺寸异常", isError = true); return
+        }
+        // ★ 编码分辨率限制长边 ≤1280（参考鸿蒙管线“按显示尺寸供帧”思路）：
+        //   原实现全分辨率逐帧 NV12 转换 + 编码，低端机上追不上 10fps 采集节奏
+        val maxSide = 1280
+        val scale = if (maxOf(rawW, rawH) > maxSide) maxSide.toFloat() / maxOf(rawW, rawH) else 1f
+        mPhoneEncW = ((rawW * scale).toInt() / 2) * 2
+        mPhoneEncH = ((rawH * scale).toInt() / 2) * 2
+        if (mPhoneEncW < 2 || mPhoneEncH < 2) {
+            showTip("预览尺寸异常", isError = true); return
+        }
+
+        val tmp = File(ctx.cacheDir, "phone_burst_${System.currentTimeMillis()}.mp4")
+        mPhoneMp4TmpPath = tmp.absolutePath
+
+        val encoder = ImageSequenceToMp4Encoder(mPhoneEncW, mPhoneEncH, fps = 10, bitrate = 4_000_000)
+        if (!encoder.start(tmp.absolutePath)) {
+            showTip("视频编码器启动失败", isError = true)
+            mPhoneMp4TmpPath = null
+            return
+        }
+        mPhoneEncoder = encoder
+
+        mPhoneBurstRunning = true
+        mPhoneBurstCount = 0
+        isCapturingVideoOrAudio = true
+
+        // ★ 采集+编码全部放到独立 HandlerThread：主线程只保留 100ms 的轻量调度
+        val worker = HandlerThread("PhoneBurst").apply { start() }
+        mPhoneBurstThread = worker
+        mPhoneBurstHandler = Handler(worker.looper)
+
+        if (isViewAlive()) {
+            mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.DOING)
+            mViewBinding.modeSwitchLayout.visibility = View.GONE
+            mViewBinding.albumPreviewIv.visibility = View.GONE
+            mViewBinding.lensFacingBtn1.visibility = View.GONE
+            mViewBinding.recTimerLayout.visibility = View.VISIBLE
+        }
+        startMediaTimer()
+        showTip("$reason，录制中…", durationMs = 2000L)
+
+        val startMs = System.currentTimeMillis()
+        mPhoneBurstRunnable = object : Runnable {
+            override fun run() {
+                if (!mPhoneBurstRunning) return
+                // ★ 截图/叠加/缩放/NV12 全部在 burst 线程执行，主线程不再被卡顿
+                mPhoneBurstHandler?.post {
+                    if (!mPhoneBurstRunning) return@post
+                    val t = mPhonePreviewTv
+                    if (t != null && t.isAvailable) {
+                        val bmp = composePhonePhoto(t)
+                        if (bmp != null) {
+                            mPhoneEncoder?.encodeFrame(bmp)
+                            if (!bmp.isRecycled) bmp.recycle()
+                            mPhoneBurstCount++
+                        }
+                    }
+                }
+
+                if (System.currentTimeMillis() - startMs >= mPhoneBurstMaxMs) {
+                    stopPhoneBurst()
+                    return
+                }
+                mMainHandler.postDelayed(this, 100L)
+            }
+        }
+        mMainHandler.post(mPhoneBurstRunnable!!)
+    }
+
+    /** 停止手机连拍录像并收尾（编码器 flush → 导出相册） */
+    private fun stopPhoneBurst() {
+        if (!mPhoneBurstRunning) return
+        mPhoneBurstRunning = false
+        isCapturingVideoOrAudio = false
+
+        mPhoneBurstRunnable?.let { mMainHandler.removeCallbacks(it) }
+        mPhoneBurstRunnable = null
+
+        val encoder = mPhoneEncoder
+        mPhoneEncoder = null
+        val worker = mPhoneBurstThread
+        val workerHandler = mPhoneBurstHandler
+        mPhoneBurstThread = null
+        mPhoneBurstHandler = null
+
+        if (isViewAlive()) {
+            mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+            mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+            mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+            mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+            mViewBinding.recTimerLayout.visibility = View.GONE
+        }
+        stopMediaTimer()
+
+        val tmp = mPhoneMp4TmpPath
+        mPhoneMp4TmpPath = null
+        val frameCount = mPhoneBurstCount
+
+        // ★ 编码器收尾投到 burst 线程队列尾部（FIFO 保证所有 encodeFrame 已完成），
+        //   主线程不再执行 flush/落库等耗时操作
+        val finish: () -> Unit = {
+            val ok = try { encoder?.stop() ?: false } catch (_: Throwable) { false }
+            try { worker?.quitSafely() } catch (_: Throwable) {}
+            Thread {
+                val recorded = ok && tmp != null && frameCount > 0
+                val finalPath = if (recorded) saveMp4ToGallery(tmp!!) else null
+                if (!recorded) {
+                    try { if (tmp != null) File(tmp).delete() } catch (_: Throwable) {}
+                }
+                mMainHandler.post {
+                    if (recorded) {
+                        if (!isAdded || isDetached) return@post
+                        if (finalPath.isNullOrEmpty()) showRecentMedia()
+                        else showRecentMediaByPath(finalPath)
+                        showTip(
+                            if (finalPath.isNullOrEmpty()) "视频保存失败"
+                            else "视频已保存（${frameCount} 帧）",
+                            isError = finalPath.isNullOrEmpty()
+                        )
+                    } else {
+                        if (!isAdded || isDetached) return@post
+                        showTip("录制失败，共 $frameCount 帧", isError = true)
+                    }
+                }
+            }.start()
+        }
+        if (workerHandler != null) workerHandler.post(finish)
+        else finish()
+    }
+
+    /**
+     * 将临时 mp4 文件导出到系统相册（MediaStore）。
+     *
+     * @param srcPath 临时文件路径
+     * @return 成功返回相册 content uri 字符串，失败返回 null
+     */
+    private fun saveMp4ToGallery(srcPath: String): String? {
+        val ctx = context ?: return null
+        return try {
+            val src = File(srcPath)
+            if (!src.exists() || src.length() == 0L) return null
+
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME,
+                    "VID_PHONE_${System.currentTimeMillis()}.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/PhoneCamera")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { it.copyTo(out) }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.clear()
+                values.put(MediaStore.Video.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+            try { src.delete() } catch (_: Throwable) {}
+            uri.toString()
+        } catch (e: Throwable) {
+            Logger.e(TAG, "saveMp4ToGallery failed", e)
+            null
+        }
+    }
+
+    /**
+     * 合成手机拍照成品：在原始帧上绘制识别框、类别/置信度与时间水印，并应用旋转。
+     *
+     * @param tv 手机预览 TextureView
+     * @return 合成后的位图（失败返回 null）
+     */
+    private fun composePhonePhoto(tv: TextureView): Bitmap? {
+        val raw = try { tv.bitmap } catch (_: Throwable) { null } ?: return null
+        if (raw.isRecycled) return null
+
+        val base = try {
+            raw.copy(Bitmap.Config.ARGB_8888, true)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+
+        if (base.width <= 0 || base.height <= 0) return null
+
+        val canvas0 = Canvas(base)
+        val dets: FloatArray? = try {
+            UVCCamera.getDetectionsDetailed()
+        } catch (_: Throwable) { null }
+
+        if (dets != null && dets.isNotEmpty()) {
+            val detectW = PhoneCameraController.DETECT_W.toFloat().coerceAtLeast(1f)
+            val detectH = PhoneCameraController.DETECT_H.toFloat().coerceAtLeast(1f)
+            val sx = base.width.toFloat() / detectW
+            val sy = base.height.toFloat() / detectH
+
+            val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 5f
+            }
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 30f
+                typeface = Typeface.DEFAULT_BOLD
+                setShadowLayer(3f, 0f, 0f, Color.BLACK)
+            }
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+            val classNames: Array<String> = try {
+                UVCCamera.getClassNames() ?: emptyArray()
+            } catch (_: Throwable) { emptyArray() }
+
+            var i = 0
+            val n = dets.size
+            while (i + 5 < n) {
+                val label = dets[i].toInt()
+                val prob  = dets[i + 1]
+                val x     = dets[i + 2] * sx
+                val y     = dets[i + 3] * sy
+                val w     = dets[i + 4] * sx
+                val h     = dets[i + 5] * sy
+                i += 6
+
+                val color = Color.rgb(
+                    (label * 50 + 50) % 255,
+                    (label * 80 + 100) % 255,
+                    (label * 120 + 150) % 255
+                )
+                boxPaint.color = color
+                canvas0.drawRect(x, y, x + w, y + h, boxPaint)
+
+                val name = classNames.getOrNull(label) ?: "类别$label"
+                val text = String.format(Locale.getDefault(), "%s %.0f%%", name, prob * 100f)
+                val textW = textPaint.measureText(text)
+                val textH = textPaint.textSize
+                val labelTop = (y - textH - 10f).coerceAtLeast(0f)
+                bgPaint.color = color
+                canvas0.drawRect(x, labelTop, x + textW + 14f, labelTop + textH + 10f, bgPaint)
+                canvas0.drawText(text, x + 7f, labelTop + textH + 2f, textPaint)
+            }
+        }
+
+        val angle = (((mRateCnt % 4) + 4) % 4) * 90
+        val rotated: Bitmap = if (angle == 0) {
+            base
+        } else {
+            val matrix = android.graphics.Matrix().apply { postRotate(angle.toFloat()) }
+            val out = try {
+                Bitmap.createBitmap(base, 0, 0, base.width, base.height, matrix, true)
+            } catch (_: Throwable) {
+                null
+            }
+            if (out == null || out === base) {
+                base
+            } else {
+                try { base.recycle() } catch (_: Throwable) {}
+                out
+            }
+        }
+
+        val canvas = Canvas(rotated)
+        val timeStr = formatNow()
+        val timeSize = (rotated.width / 25f).coerceIn(28f, 72f)
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF00FF00.toInt()
+            textSize = timeSize
+            typeface = Typeface.DEFAULT_BOLD
+            setShadowLayer(5f, 0f, 0f, Color.BLACK)
+        }
+        val padding = timeSize * 0.6f
+        val timeH = timePaint.textSize
+        val timeX = padding
+        val timeY = padding + timeH
+        canvas.drawText(timeStr, timeX, timeY, timePaint)
+
+        return rotated
+    }
+
+    /** 当前时间字符串（用于拍照水印，格式：yyyy年MM月dd日 HH:mm:ss） */
+    private fun formatNow(): String {
+        return SimpleDateFormat("yyyy年MM月dd日 HH:mm:ss", Locale.getDefault()).format(Date())
+    }
+
+    /** 录音：开始/停止麦克风录音并提示保存结果 */
+    private fun captureAudio() {
+        if (isCapturingVideoOrAudio) { captureAudioStop(); return }
+        captureAudioStart(object : ICaptureCallBack {
+            override fun onBegin() {
+                isCapturingVideoOrAudio = true
+                if (!isViewAlive()) return
+                mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.DOING)
+                mViewBinding.modeSwitchLayout.visibility = View.GONE
+                mViewBinding.albumPreviewIv.visibility = View.GONE
+                mViewBinding.lensFacingBtn1.visibility = View.GONE
+                mViewBinding.recTimerLayout.visibility = View.VISIBLE
+                startMediaTimer()
+            }
+            override fun onError(error: String?) {
+                showTip(error ?: "录音异常", isError = true)
+                isCapturingVideoOrAudio = false
+                if (!isViewAlive()) return
+                mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                stopMediaTimer()
+            }
+            override fun onComplete(path: String?) {
+                isCapturingVideoOrAudio = false
+                if (isViewAlive()) {
+                    mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                    mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+                    mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+                    mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+                    mViewBinding.recTimerLayout.visibility = View.GONE
+                }
+                stopMediaTimer()
+                showTip(if (path.isNullOrEmpty()) "录音失败" else "录音已保存", isError = path.isNullOrEmpty())
+            }
+        })
+    }
+
+    /** 录像：开始/停止录像（USB 走 Mp4Muxer，手机走连拍编码），并刷新录制计时 UI */
+    private fun captureVideo() {
+        if (isCapturingVideoOrAudio) { captureVideoStop(); return }
+        captureVideoStart(object : ICaptureCallBack {
+            override fun onBegin() {
+                isCapturingVideoOrAudio = true
+                if (!isViewAlive()) return
+                mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.DOING)
+                mViewBinding.modeSwitchLayout.visibility = View.GONE
+                mViewBinding.albumPreviewIv.visibility = View.GONE
+                mViewBinding.lensFacingBtn1.visibility = View.GONE
+                mViewBinding.recTimerLayout.visibility = View.VISIBLE
+                startMediaTimer()
+            }
+            override fun onError(error: String?) {
+                showTip(error ?: "录像异常", isError = true)
+                isCapturingVideoOrAudio = false
+                if (!isViewAlive()) return
+                mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                stopMediaTimer()
+            }
+            override fun onComplete(path: String?) {
+                isCapturingVideoOrAudio = false
+                if (isViewAlive()) {
+                    mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                    mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+                    mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+                    mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+                    mViewBinding.recTimerLayout.visibility = View.GONE
+                }
+                stopMediaTimer()
+                mMainHandler.postDelayed({
+                    if (isAdded && !isDetached) showRecentMedia()
+                }, MEDIA_STORE_DELAY_MS)
+                showTip(if (path.isNullOrEmpty()) "录像失败" else "录像已保存", isError = path.isNullOrEmpty())
+            }
+        })
+    }
+
+    /** 拍照：抓取一帧保存到相册，并刷新缩略图/提示 */
+    private fun captureImage() {
+        captureImage(object : ICaptureCallBack {
+            override fun onBegin() {
+                if (!isViewAlive()) return
+                mTakePictureTipView.show("", 100)
+                mViewBinding.albumPreviewIv.showImageLoadProgress()
+                mViewBinding.albumPreviewIv.setNewImageFlag(true)
+            }
+            override fun onError(error: String?) {
+                showTip(error ?: "拍照失败", isError = true)
+                if (!isViewAlive()) return
+                mViewBinding.albumPreviewIv.cancelAnimation()
+                mViewBinding.albumPreviewIv.setNewImageFlag(false)
+            }
+            override fun onComplete(path: String?) {
+                mMainHandler.postDelayed({
+                    if (isAdded && !isDetached) showRecentMedia()
+                }, MEDIA_STORE_DELAY_MS)
+                if (!isViewAlive()) return
+                mViewBinding.albumPreviewIv.setNewImageFlag(false)
+                showTip(if (path.isNullOrEmpty()) "拍照失败" else "照片已保存", isError = path.isNullOrEmpty())
+            }
+        })
+    }
+
+    /** 销毁视图：注销监听/停止循环/关闭相机与定时器，避免泄漏 */
+    override fun onDestroyView() {
+        super.onDestroyView()
+        unregisterMediaObserver()
+        stopDetectionLoop()
+        stopPhoneRefreshLoop()
+        closePhoneCamera()
+        mPhoneRefreshHandler.removeCallbacksAndMessages(null)
+        stopAlarm()
+        mAutoRecordTimer?.cancel()
+        mAutoRecordTimer = null
+        mDetectHandler.removeCallbacksAndMessages(null)
+        mMainHandler.removeCallbacksAndMessages(null)
+        try { mDetectWorkerThread?.quitSafely() } catch (_: Throwable) {}
+        mDetectWorkerThread = null
+        mDetectWorkerHandler = null
+    }
+
+    /** 点击回调：带缩放动效地处理按钮点击（自动录像/相册入口） */
+    override fun onClick(v: View?) {
+        if (v == null) return
+        clickAnimation(v, object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                when (v) {
+                    mViewBinding.lensFacingBtn1 -> toggleAutoRecord()
+                    mViewBinding.albumPreviewIv -> goToGalley()
+                    else -> {}
+                }
+            }
+        })
+    }
+
+    /** 打开滤镜/动画特效选择弹窗，选择后即时应用并持久化 */
+    private fun showEffectDialog() {
+        val act = activity ?: return
+        if (!isViewAlive()) return
+        val effectList = buildEffectDataList()
+        EffectListDialog(act).apply {
+            setData(effectList, object : EffectListDialog.OnEffectClickListener {
+                override fun onEffectClick(effect: CameraEffect) {
+                    effectList.find { it.id == effect.id }.also {
+                        if (it == null) {
+                            showTip(safeString(R.string.effectfailed, "特效加载失败"), isError = true)
+                            return@also
+                        }
+                        updateRenderEffect(it.classifyId, it.effect)
+                        // ★ 按特效类型分别持久化（原实现动画分支未写入 MMKV）
+                        val key = if (effect.classifyId == CameraEffect.CLASSIFY_ID_ANIMATION) {
+                            KEY_ANIMATION
+                        } else {
+                            KEY_FILTER
+                        }
+                        MMKVUtils.set(key, effect.id)
+                    }
+                }
+            })
+            show()
+        }
+    }
+
+    /** 跳转系统图库（浏览已保存的图片/视频） */
+    private fun goToGalley() {
+        val ctx = context ?: return
+        try {
+            Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                .apply { ctx.startActivity(this) }
+        } catch (e: Exception) { showTip("打开图库失败: ${e.localizedMessage}", isError = true) }
+    }
+
+    /**
+     * 查询最近一张图片/一段视频作为缩略图（异步加载，避免卡主线程）。
+     */
+    private fun showRecentMedia() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            context ?: return@launch
+            if (!isFragmentAttached()) return@launch
+            try {
+                MediaUtils.findRecentMedia(requireContext())?.also { path ->
+                    val size = Utils.dp2px(requireContext(), 38F)
+                    ImageLoaders.of(this@DemoFragment).loadAsBitmap(path, size, size,
+                        object : ILoader.OnLoadedResultListener {
+                            override fun onLoadedSuccess(bitmap: Bitmap?) {
+                                lifecycleScope.launch(Dispatchers.Main) {
+                                    if (!isViewAlive()) return@launch
+                                    mViewBinding.albumPreviewIv.canShowImageBorder = true
+                                    mViewBinding.albumPreviewIv.setImageBitmap(bitmap)
+                                }
+                            }
+                            override fun onLoadedFailed(error: Exception?) {
+                                lifecycleScope.launch(Dispatchers.Main) {
+                                    if (!isViewAlive()) return@launch
+                                    mViewBinding.albumPreviewIv.cancelAnimation()
+                                }
+                            }
+                        })
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * 按指定路径加载缩略图；路径为空时回退到 [showRecentMedia]。
+     *
+     * @param path 刚保存的媒体文件路径
+     */
+    private fun showRecentMediaByPath(path: String?) {
+        if (path.isNullOrEmpty()) {
+            showRecentMedia()
+            return
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            context ?: return@launch
+            if (!isFragmentAttached()) return@launch
+            try {
+                val size = Utils.dp2px(requireContext(), 38F)
+                ImageLoaders.of(this@DemoFragment).loadAsBitmap(path, size, size,
+                    object : ILoader.OnLoadedResultListener {
+                        override fun onLoadedSuccess(bitmap: Bitmap?) {
+                            if (bitmap == null) return
+                            lifecycleScope.launch(Dispatchers.Main) {
+                                if (!isViewAlive()) return@launch
+                                mViewBinding.albumPreviewIv.canShowImageBorder = true
+                                mViewBinding.albumPreviewIv.setImageBitmap(bitmap)
+                            }
+                        }
+                        override fun onLoadedFailed(error: Exception?) {
+                            Logger.e(TAG, "showRecentMediaByPath failed: $path", error)
+                        }
+                    })
+            } catch (e: Exception) {
+                Logger.e(TAG, "showRecentMediaByPath error", e)
+            }
+        }
+    }
+
+    /** 刷新底部模式切换栏选中态（拍照/水平/录像/水深/录音） */
+    private fun updateCameraModeSwitchUI() {
+        if (!isViewAlive()) return
+        mViewBinding.modeSwitchLayout.children.forEach { it ->
+            val tabTv = it as TextView
+            val isSelected = tabTv.id == mCameraModeTabMap[mCameraMode]
+            tabTv.typeface = Typeface.defaultFromStyle(
+                if (isSelected) Typeface.BOLD else Typeface.NORMAL
+            )
+            when (tabTv.id) {
+                R.id.recordVideoModeTv -> updateRecognizeButtonUI()
+                R.id.recordAudioModeTv -> updateMotionButtonUI()
+                R.id.mutilBtn -> updateDepthButtonUI()
+                else -> {
+                    tabTv.setTextColor(
+                        if (isSelected) 0xFFFFFFFF.toInt() else 0xFFD7DAE1.toInt()
+                    )
+                    updateButtonDot(tabTv, isSelected)
+                }
+            }
+        }
+        mViewBinding.captureBtn.setCaptureViewTheme(CaptureMediaView.CaptureViewTheme.THEME_WHITE)
+        mViewBinding.captureBtn.setCaptureMode(mCameraMode)
+    }
+
+    /**
+     * 播放按钮点击缩放动效。
+     *
+     * @param v 目标控件
+     * @param listener 动画结束回调
+     */
+    private fun clickAnimation(v: View, listener: Animator.AnimatorListener) {
+        val sx = ObjectAnimator.ofFloat(v, "scaleX", 1.0f, 0.4f, 1.0f)
+        val sy = ObjectAnimator.ofFloat(v, "scaleY", 1.0f, 0.4f, 1.0f)
+        val al = ObjectAnimator.ofFloat(v, "alpha", 1.0f, 0.4f, 1.0f)
+        val set = AnimatorSet()
+        set.duration = 150
+        set.addListener(listener)
+        set.playTogether(sx, sy, al)
+        set.start()
+    }
+
+    /** 启动录制计时器（每秒刷新 00:00 计时 UI） */
+    private fun startMediaTimer() {
+        val task = object : TimerTask() {
+            override fun run() {
+                mRecSeconds++
+                if (mRecSeconds >= 60) { mRecSeconds = 0; mRecMinute++ }
+                if (mRecMinute >= 60) {
+                    mRecMinute = 0; mRecHours++
+                    if (mRecHours >= 24) { mRecHours = 0; mRecMinute = 0; mRecSeconds = 0 }
+                }
+                mMainHandler.sendEmptyMessage(WHAT_START_TIMER)
+            }
+        }
+        if (mRecTimer != null) stopMediaTimer()
+        mRecTimer = Timer()
+        mRecTimer?.schedule(task, 1000, 1000)
+    }
+
+    /** 停止录制计时器并重置计数 */
+    private fun stopMediaTimer() {
+        if (mRecTimer != null) { mRecTimer?.cancel(); mRecTimer = null }
+        mRecHours = 0; mRecMinute = 0; mRecSeconds = 0
+        mMainHandler.sendEmptyMessage(WHAT_STOP_TIMER)
+    }
+
+    /**
+     * 格式化录制时长文本（分:秒 或 时:分:秒）。
+     *
+     * @param seconds 秒
+     * @param minute 分
+     * @param hour 时（可选）
+     */
+    private fun calculateTime(seconds: Int, minute: Int, hour: Int? = null): String {
+        val sb = StringBuilder()
+        if (hour != null) {
+            if (hour < 10) sb.append("0")
+            sb.append(hour); sb.append(":")
+        }
+        if (minute < 10) sb.append("0")
+        sb.append(minute); sb.append(":")
+        if (seconds < 10) sb.append("0")
+        sb.append(seconds)
+        return sb.toString()
+    }
+
+    companion object {
+        private const val TAG = "DemoFragment"
+        private const val WHAT_START_TIMER = 0x00
+        private const val WHAT_STOP_TIMER = 0x01
+
+        private const val KEY_MOTION_THRESHOLD = "motion_threshold"
+        private const val KEY_AUTO_RECORD_DURATION_MS = "auto_record_duration_ms"
+        private const val KEY_RECOGNIZE_ENABLED = "recognize_enabled"
+        private const val KEY_MOTION_ENABLED = "motion_enabled"
+        private const val KEY_DEPTH_ENABLED = "depth_enabled"
+        private const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
+        private const val KEY_ZOOM_SCALE = "zoom_scale"
+        private const val KEY_CAMERA_SOURCE = "camera_source"
+        private const val KEY_CURRENT_MODEL = "current_model"
+        private const val KEY_INPUT_SIZE = "input_size"
+        private const val KEY_HUD_ALPHA = "hud_alpha"    // ★ 新增
+        private const val SWITCH_DELAY_MS = 400L
+        // ★ 新增：切换后多久检查是否成功
+        private const val SWITCH_CHECK_DELAY_MS = 6000L
+        // ★ 新增：USB 重试间隔
+        private const val USB_RETRY_INTERVAL_MS = 2000L
+        // ★ 新增：USB 最多重试次数
+        private const val MAX_USB_RETRY = 5
+
+        private const val DEFAULT_MODEL = "yolo26m_640"
+
+        private const val REFRESH_DEBOUNCE_MS = 800L
+        private const val MEDIA_STORE_DELAY_MS = 800L
+
+        private const val COLOR_OK = 0xFF00E676.toInt()
+        private const val COLOR_ERROR = 0xFFFF5252.toInt()
+        private const val COLOR_NEUTRAL = 0xFFFFFFFF.toInt()
+
+        private val FALLBACK_CLASSES = listOf("飞盘", "风筝", "雨伞", "鸟")
+
+        private fun classKeyFor(model: String) = "recognize_classes_$model"
+        private fun confKeyFor(model: String)  = "recognize_confidence_$model"
+    }
+}

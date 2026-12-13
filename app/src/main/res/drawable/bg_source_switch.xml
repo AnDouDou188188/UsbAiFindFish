@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+
+    <!-- ★ 与 StatusHudView 卡片一致的半透明深色底 -->
+    <solid android:color="#CC0A0E14" />
+
+    <!-- ★ 圆角与 StatusHudView 一致：10dp -->
+    <corners android:radius="10dp" />
+
+    <!-- ★ 描边与 StatusHudView 一致：1.5dp #33FFFFFF -->
+    <stroke
+        android:width="1.5dp"
+        android:color="#33FFFFFF" />
+
+</shape>

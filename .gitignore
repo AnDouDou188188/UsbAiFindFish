@@ -1,0 +1,49 @@
+*.iml
+.gradle
+local.properties
+/.idea/workspace.xml
+/.idea/libraries
+.idea
+.DS_Store
+/build
+build/
+/captures
+.externalNativeBuild
+.tags*
+.cxx/
+
+# 发布/签名相关（严禁提交）
+keystore.properties
+*.keystore
+docs/oauth_credentials.local.md
+build.log
+
+# 发布产物：APK 超过 GitHub 100MB 单文件限制，仅作为 Releases 附件分发
+app/release/*.apk
+
+# 本地临时文件
+build_err.txt
+
+# 本地备份目录
+_res_backup/
+
+# NDK 构建中间产物（preBuild 每次自动重新生成，无需入库）
+libuvc/src/main/obj/
+libuvc/src/main/libs/
+
+# OpenCV 预编译 SDK 裁剪：仅保留构建必须的 arm64-v8a/armeabi-v7a
+# 静态库与 jni 配置，排除 samples、命令行工具、动态库与 x86 架构以控制仓库体积
+libuvc/src/main/OpenCV-android-sdk/samples/
+libuvc/src/main/OpenCV-android-sdk/sdk/bin/
+libuvc/src/main/OpenCV-android-sdk/sdk/libs/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/bin/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/libs/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/staticlibs/x86/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/staticlibs/x86_64/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/3rdparty/libs/x86/
+libuvc/src/main/OpenCV-android-sdk/sdk/native/3rdparty/libs/x86_64/
+
+# ncnn 预编译 SDK 裁剪：项目仅支持 ARM（app 仅打包 arm64-v8a）
+libuvc/src/main/ncnn-20260526-android-vulkan/x86/
+libuvc/src/main/ncnn-20260526-android-vulkan/x86_64/
+libuvc/src/main/ncnn-20260526-android-vulkan/riscv64/

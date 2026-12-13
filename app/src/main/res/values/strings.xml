@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name" translatable="false">USB摄像头AI探鱼</string>
+    <string name="permission_tip" translatable="false">你没有给应用程序权限，请在手机设置-》应用程序里面授权</string>
+    <string name="privacy_title" translatable="false">隐私政策与权限说明</string>
+    <string name="privacy_body" translatable="false">欢迎使用「USB摄像头AI探鱼」。为提供实时画面查看、AI 识别、录像截图与水深估算等功能，我们将在您同意后申请以下权限：&#10;· 相机：手机前后置摄像头预览、拍照与录像（USB 探鱼摄像头走系统 USB 授权，无需相机权限）；&#10;· 麦克风：录像时同步录制声音；&#10;· 存储：仅 Android 9 及以下需要（用于保存相册）；Android 10 及以上通过系统媒体库保存，无需存储权限，也不会读取您的相册内容；&#10;· 网络：仅用于崩溃日志上报（问题诊断），不做业务联网与用户追踪。&#10;全部 AI 推理在设备本地完成，拍摄内容不会上传或分享给任何第三方。点击“同意并继续”即表示您已阅读并同意《隐私政策》。</string>
+    <string name="privacy_agree" translatable="false">同意并继续</string>
+    <string name="privacy_decline" translatable="false">不同意并退出</string>
+    <string name="privacy_view" translatable="false">查看隐私政策</string>
+    <string name="privacy_policy_url" translatable="false">https://github.com/AnDouDou188188/UsbAiFindFish/blob/main/docs/PRIVACY.md</string>
+    <string name="dialog_contact_title" translatable="false">开发人员</string>
+    <string name="dialog_contact_message" translatable="false">18881810008 An\n\n❤ ver: %s</string>
+    <string name="devicefailed" translatable="false">获取USB摄像头失败</string>
+    <string name="effectfailed" translatable="false">特效设置失败</string>
+    <string name="cameranotworked" translatable="false">尚未插入USB摄像头</string>
+    <string name="photo" translatable="false">截图</string>
+    <string name="video" translatable="false">识别 ○</string>
+    <string name="route" translatable="false">0°</string>
+    <string name="audio" translatable="false">运动 ○</string>
+    <string name="multiplex" translatable="false">水深</string>
+    <string name="NOUVCCAMERAS" translatable="false">没有USB摄像头</string>
+    <string name="Filter" translatable="false">滤镜</string>
+    <string name="Animation" translatable="false">动画</string>
+    <string name="Contract" translatable="false">作者</string>
+    <string name="openedsuccess" translatable="false">摄像头连接成功！</string>
+    <string name="coledsuccess" translatable="false">摄像头关闭成功</string>
+</resources>

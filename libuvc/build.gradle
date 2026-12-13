@@ -1,0 +1,85 @@
+apply plugin: 'com.android.library'
+
+import org.apache.tools.ant.taskdefs.condition.Os
+
+android {
+	compileSdkVersion rootProject.ext.versionCompiler
+	//buildToolsVersion versionBuildTool
+
+	compileOptions {
+		sourceCompatibility rootProject.ext.javaSourceCompatibility
+		targetCompatibility rootProject.ext.javaTargetCompatibility
+	}
+
+    defaultConfig {
+        minSdkVersion rootProject.ext.minSdkVersion
+		targetSdkVersion rootProject.ext.versionTarget
+		ndk {
+			abiFilters 'armeabi-v7a', 'arm64-v8a' // 只包括 ARM 和 ARM64 架构
+		}
+    }
+	aaptOptions {
+		noCompress 'mnn', 'json', 'txt', 'param', 'bin', 'weight', 'mtok'
+	}
+	lintOptions {
+		checkReleaseBuilds false
+		// Or, if you prefer, you can continue to check for errors in release builds,
+		// but continue the build even when errors are found:
+		abortOnError false
+		// The demo app does not have translations.
+		disable 'MissingTranslation'
+	}
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.txt'
+        }
+    }
+}
+
+tasks.withType(JavaCompile) {
+	compileTask -> compileTask.dependsOn ndkBuild
+}
+// 保证 ndk-build 在合并 jniLibs 之前完成
+preBuild.dependsOn 'ndkBuild'
+
+String getNdkBuildPath() {
+	def ndkBuildingDir = System.getenv("NDK_HOME")
+	if (ndkBuildingDir==null || ndkBuildingDir.isEmpty()) {
+		Properties properties = new Properties()
+		properties.load(project.rootProject.file('local.properties').newDataInputStream())
+		ndkBuildingDir = properties.getProperty("ndk.dir")
+	}
+	def ndkBuildPath = ndkBuildingDir
+	if (Os.isFamily(Os.FAMILY_WINDOWS)) {
+		ndkBuildPath = ndkBuildingDir + '/ndk-build.cmd'
+	} else {
+		ndkBuildPath = ndkBuildingDir + '/ndk-build'
+	}
+	return ndkBuildPath
+}
+
+task ndkBuild(type: Exec, description: 'Compile JNI source via NDK') {
+	println('executing ndkBuild')
+	def ndkBuildPath = getNdkBuildPath();
+	// 将编译产物直接安装到 jniLibs，确保打包进 APK/AAR 的是最新 so
+	// （ndk-build 默认输出到 src/main/libs，Gradle 不会打包那个目录）
+	commandLine ndkBuildPath, '-j8', '-C', file('src/main').absolutePath,
+			'NDK_LIBS_OUT=' + file('src/main/jniLibs').absolutePath
+}
+
+task ndkClean(type: Exec, description: 'clean JNI libraries') {
+	println('executing ndkBuild clean')
+	def ndkBuildPath = getNdkBuildPath();
+	commandLine ndkBuildPath, 'clean', '-C', file('src/main').absolutePath
+}
+
+clean.dependsOn 'ndkClean'
+
+dependencies {
+    implementation fileTree(dir: new File(buildDir, 'libs'), include: '*.jar')
+	implementation "androidx.appcompat:appcompat:${androidXVersion}"
+	implementation 'com.elvishew:xlog:1.11.0'
+//	implementation project(path: ':libuvccommon')
+}
