@@ -2230,7 +2230,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO -> {
                 if (mPhoneBurstRunning) stopPhoneBurst()
                 else {
-                    mPhoneBurstMaxMs = mAutoRecordDurationMs
+                    // ★ 手动录像不限时：由用户再点中央按钮停止（对齐鸿蒙手动录制语义）；
+                    //   自动触发录像（运动/识别）才套用“自动记录时长”上限
+                    mPhoneBurstMaxMs = Long.MAX_VALUE
                     startPhoneBurst("手动录像")
                 }
             }
