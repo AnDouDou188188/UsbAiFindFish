@@ -107,6 +107,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mPhoneBurstCount = 0
     private var mPhoneBurstRunnable: Runnable? = null
     private var mPhoneBurstMaxMs = 10_000L
+    // ★ 帧忙标志：上一帧尚未完成合成/编码时跳过本拍（@Volatile 跨 burst 线程可见），
+    //   避免任务在 burst 线程无限堆积——堆积会导致成片丢帧、停止后迟迟不落盘
+    @Volatile private var mPhoneBurstBusy = false
+    // ★ 本次连拍录像的起点（毫秒），停止时用于计算真实录制秒数
+    private var mPhoneBurstStartMs = 0L
     private var mPhoneEncoder: ImageSequenceToMp4Encoder? = null
     private var mPhoneMp4TmpPath: String? = null
     private var mPhoneEncW = 0
@@ -116,6 +121,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mPhoneBurstHandler: Handler? = null
 
     private var mSavedUsbDevice: UsbDevice? = null
+
+    // ★ 最近一条媒体（照片/视频）的 content Uri：点相册缩略图时直达系统图库对应条目
+    @Volatile private var mLastMediaUri: Uri? = null
 
     private var isCapturingVideoOrAudio: Boolean = false
     private var mRecTimer: Timer? = null
@@ -1455,7 +1463,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
 
         if (mPhoneCamera?.isPreviewing != true) return
-        mPhoneBurstMaxMs = 3000L
+        // ★ 手机源自动录像原先固定 3 秒，忽略了用户通过长按“记录”设置的自动记录时长
+        mPhoneBurstMaxMs = mAutoRecordDurationMs
         startPhoneBurst(reason)
     }
 
@@ -2017,6 +2026,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (mPhoneCamera?.isPreviewing != true) {
             showTip("预览未就绪", isError = true); return
         }
+        // ★ 自动触发录像进行中（如运动/识别触发，此时中央按钮仍处于拍照态）：
+        //   点中央按钮应当先停止录像，避免边录像边拍照产生混乱
+        if (mPhoneBurstRunning) {
+            stopPhoneBurst()
+            return
+        }
         when (mode) {
             CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC -> takePhonePhoto()
             CaptureMediaView.CaptureMode.MODE_CAPTURE_VIDEO -> {
@@ -2049,6 +2064,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
 
         val path = mPhoneCapture?.saveBitmapPublic(bitmap)
+        // ★ 记录最新照片 Uri，供点缩略图时在系统图库中直达查看
+        mLastMediaUri = path?.takeIf { it.isNotEmpty() }?.let { Uri.parse(it) }
 
         mMainHandler.post {
             if (!isViewAlive()) return@post
@@ -2122,26 +2139,36 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         showTip("$reason，录制中…", durationMs = 2000L)
 
         val startMs = System.currentTimeMillis()
+        mPhoneBurstStartMs = startMs
         mPhoneBurstRunnable = object : Runnable {
             override fun run() {
                 if (!mPhoneBurstRunning) return
-                // ★ 截图/叠加/缩放/NV12 全部在 burst 线程执行，主线程不再被卡顿
-                mPhoneBurstHandler?.post {
-                    if (!mPhoneBurstRunning) return@post
-                    val t = mPhonePreviewTv
-                    if (t != null && t.isAvailable) {
-                        val bmp = composePhonePhoto(t)
-                        if (bmp != null) {
-                            mPhoneEncoder?.encodeFrame(bmp)
-                            if (!bmp.isRecycled) bmp.recycle()
-                            mPhoneBurstCount++
-                        }
-                    }
-                }
-
                 if (System.currentTimeMillis() - startMs >= mPhoneBurstMaxMs) {
                     stopPhoneBurst()
                     return
+                }
+                // ★ 上一帧仍在合成/编码时跳过本拍：原实现每 100ms 无条件入队，
+                //   慢机上任务越积越多，成片帧数远少于录制时长且停止后长时间不落盘
+                if (!mPhoneBurstBusy) {
+                    mPhoneBurstBusy = true
+                    // ★ 截图/叠加/缩放/NV12 全部在 burst 线程执行，主线程不再被卡顿
+                    mPhoneBurstHandler?.post {
+                        try {
+                            if (!mPhoneBurstRunning) return@post
+                            val t = mPhonePreviewTv
+                            if (t != null && t.isAvailable) {
+                                val bmp = composePhonePhoto(t)
+                                if (bmp != null) {
+                                    mPhoneEncoder?.encodeFrame(bmp)
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                    mPhoneBurstCount++
+                                }
+                            }
+                        } finally {
+                            mPhoneBurstBusy = false
+                        }
+                    }
+                    if (mPhoneBurstHandler == null) mPhoneBurstBusy = false
                 }
                 mMainHandler.postDelayed(this, 100L)
             }
@@ -2177,6 +2204,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val tmp = mPhoneMp4TmpPath
         mPhoneMp4TmpPath = null
         val frameCount = mPhoneBurstCount
+        mPhoneBurstBusy = false
+        // ★ 真实录制秒数（PTS 已按真实时间写入，成片时长与它一致）
+        val durationSec = ((System.currentTimeMillis() - mPhoneBurstStartMs) / 1000L)
+            .coerceAtLeast(0L)
 
         // ★ 编码器收尾投到 burst 线程队列尾部（FIFO 保证所有 encodeFrame 已完成），
         //   主线程不再执行 flush/落库等耗时操作
@@ -2192,11 +2223,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 mMainHandler.post {
                     if (recorded) {
                         if (!isAdded || isDetached) return@post
-                        if (finalPath.isNullOrEmpty()) showRecentMedia()
-                        else showRecentMediaByPath(finalPath)
+                        if (!finalPath.isNullOrEmpty()) {
+                            showRecentMediaByPath(finalPath)
+                            // ★ 记录最新视频 Uri，点缩略图可直接在系统图库打开该视频
+                            mLastMediaUri = Uri.parse(finalPath)
+                        } else {
+                            showRecentMedia()
+                        }
                         showTip(
                             if (finalPath.isNullOrEmpty()) "视频保存失败"
-                            else "视频已保存（${frameCount} 帧）",
+                            else "视频已保存（约 ${durationSec} 秒）",
                             isError = finalPath.isNullOrEmpty()
                         )
                     } else {
@@ -2527,13 +2563,61 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
     }
 
-    /** 跳转系统图库（浏览已保存的图片/视频） */
+    /**
+     * 跳转系统图库。
+     * ★ 实测（三星 Android 16）：系统相册对 video content Uri 不注册 ACTION_VIEW，
+     *   直接 startActivity 会弹“打开方式”（视频播放器/QQ音乐）选择框。因此：
+     *   照片 → 直接 ACTION_VIEW 打开；视频/失败 → 直接拉起系统相册 App 主界面
+     *   （最新录像就在列表最前）；最后回退到图片集合列表。
+     */
     private fun goToGalley() {
         val ctx = context ?: return
+        val uri = mLastMediaUri
+        val mime = try { uri?.let { ctx.contentResolver.getType(it) } } catch (_: Throwable) { null }
+        // 1) 照片：直接交系统图库打开（主流图库均注册 image 视图）
+        if (uri != null && mime != null && mime.startsWith("image")) {
+            try {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+                return
+            } catch (_: Exception) {
+            }
+        }
+        // 2) 视频（或照片打开失败）：直接拉起设备常见系统相册 App
+        val galleryPkgs = arrayOf(
+            "com.sec.android.gallery3d",  // 三星
+            "com.huawei.gallery",         // 华为
+            "com.miui.gallery",           // 小米
+            "com.coloros.gallery3d",      // OPPO/一加
+            "com.android.gallery3d"       // 原生
+        )
+        for (pkg in galleryPkgs) {
+            try {
+                val launch = ctx.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+                ctx.startActivity(launch)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        // 3) 回退：通用视图 → 系统图库图片集合
+        if (uri != null) {
+            try {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime ?: "image/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+                return
+            } catch (_: Exception) {
+            }
+        }
         try {
             Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
                 .apply { ctx.startActivity(this) }
-        } catch (e: Exception) { showTip("打开图库失败: ${e.localizedMessage}", isError = true) }
+        } catch (e: Exception) {
+            showTip("打开图库失败: ${e.localizedMessage}", isError = true)
+        }
     }
 
     /**
@@ -2545,6 +2629,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             if (!isFragmentAttached()) return@launch
             try {
                 MediaUtils.findRecentMedia(requireContext())?.also { path ->
+                    // ★ 同步记录最新媒体 Uri，供点缩略图时在系统图库直达查看
+                    mLastMediaUri = Uri.parse(path)
                     val size = Utils.dp2px(requireContext(), 38F)
                     ImageLoaders.of(this@DemoFragment).loadAsBitmap(path, size, size,
                         object : ILoader.OnLoadedResultListener {
@@ -2578,6 +2664,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             showRecentMedia()
             return
         }
+        // ★ 记录最新媒体 Uri，供点缩略图时在系统图库直达查看
+        mLastMediaUri = Uri.parse(path)
         lifecycleScope.launch(Dispatchers.IO) {
             context ?: return@launch
             if (!isFragmentAttached()) return@launch

@@ -36,6 +36,11 @@ class ImageSequenceToMp4Encoder(
     private var mMuxerStarted = false
     private var mTotalFrames = 0
 
+    /** 录制起点（纳秒）：PTS 按真实经过时间生成，保证成片时长与实际录制一致 */
+    private var mStartNano = 0L
+    /** 上一帧 PTS（微秒）：保证严格单调递增，避免播放器解析异常 */
+    private var mLastPtsUs = -1L
+
     private var mYuvBuffer: ByteArray? = null
     private var mArgbBuffer: IntArray? = null
     private var mScaledBitmap: Bitmap? = null
@@ -69,6 +74,8 @@ class ImageSequenceToMp4Encoder(
             mMuxerStarted = false
             mTrackIndex = -1
             mTotalFrames = 0
+            mStartNano = System.nanoTime()
+            mLastPtsUs = -1L
 
             // 3. 预分配缓冲
             mYuvBuffer = ByteArray(width * height * 3 / 2)
@@ -124,7 +131,12 @@ class ImageSequenceToMp4Encoder(
             val inputBuffer = codec.getInputBuffer(inputIndex) ?: return
             inputBuffer.clear()
             inputBuffer.put(yuv)
-            val ptsUs = mTotalFrames * 1_000_000L / fps
+            // ★ 关键修复：PTS 取真实经过时间，而非“帧序号 ÷ 固定帧率”推算——
+            //   合成+编码在手机上耗时可能超过 100ms 帧间隔，原实现丢一帧就短一截，
+            //   成片被压缩成“帧数/10 秒”，与界面计时（设置的录像时长）严重不符
+            val elapsedUs = (System.nanoTime() - mStartNano) / 1_000L
+            val ptsUs = if (elapsedUs > mLastPtsUs) elapsedUs else mLastPtsUs + 1L
+            mLastPtsUs = ptsUs
             codec.queueInputBuffer(inputIndex, 0, yuv.size, ptsUs, 0)
             mTotalFrames++
 

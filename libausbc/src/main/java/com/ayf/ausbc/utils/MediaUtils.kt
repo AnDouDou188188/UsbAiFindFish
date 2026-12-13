@@ -15,6 +15,7 @@
  */
 package com.ayf.ausbc.utils
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.ImageFormat
@@ -183,21 +184,52 @@ object MediaUtils {
         return sb.toString()
     }
 
+    /**
+     * 查询媒体库中最近一条图片/视频（图片与视频合并按 DATE_ADDED 倒序取第一条）。
+     *
+     * ★ 分区存储适配：不再读取已废弃的 DATA 文件路径列（Android 10+ 上不可靠，
+     *   且 File.exists() 对非本应用写入的文件会误判失败），直接返回 content Uri
+     *   字符串，可交给 Glide 等图片加载器直接使用。
+     *
+     * @return 最近媒体的 content Uri 字符串；查询失败或无媒体时返回 null
+     */
     fun findRecentMedia(context: Context): String? {
-        val imagePath = findRecentMedia(context, true)
-        val videoPath = findRecentMedia(context, false)
-        if (imagePath == null) {
-            return videoPath
+        return try {
+            val filesUri = MediaStore.Files.getContentUri("external")
+            val projection = arrayOf(
+                MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.MEDIA_TYPE
+            )
+            val selection = "${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR " +
+                "${MediaStore.Files.FileColumns.MEDIA_TYPE}=?"
+            val selectionArgs = arrayOf(
+                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString()
+            )
+            val sortOrder = "${MediaStore.Files.FileColumns.DATE_ADDED} DESC, " +
+                "${MediaStore.Files.FileColumns._ID} DESC"
+            context.contentResolver.query(
+                filesUri, projection, selection, selectionArgs, sortOrder
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    val mediaType = cursor.getInt(1)
+                    // ★ 必须回填对应媒体集合的 Uri（images/video/media）：
+                    //   Files 集合的 Uri（media/external/file/…）三星/华为等系统相册不注册，
+                    //   点跳转会弹“打开方式”选择框甚至无人处理
+                    val base = if (mediaType == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO) {
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    } else {
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    }
+                    return ContentUris.withAppendedId(base, id).toString()
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Logger.e(TAG, "findRecentMedia failed", e)
+            null
         }
-        if (videoPath == null) {
-            return imagePath
-        }
-        val imageFile = File(imagePath)
-        val videoFile = File(videoPath)
-        if (imageFile.lastModified() >= videoFile.lastModified()) {
-            return imagePath
-        }
-        return videoPath
     }
 
     fun findRecentMedia(context: Context, isImage: Boolean): String? {
