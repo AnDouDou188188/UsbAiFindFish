@@ -15,8 +15,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.hardware.usb.UsbDevice
-import android.media.MediaActionSound
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.media.ToneGenerator
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -197,8 +199,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mPicSharpness = 0
     private var mDrawBoxesEnabled = true
 
-    // ★ 拍照快门“咔嚓”音效（MediaActionSound：不依赖系统媒体音量开关）
-    private var mShutterSound: MediaActionSound? = null
+    // ★ 拍照快门“咔嚓”音效（MediaPlayer 播放系统 camera_click，USAGE_MEDIA → 跟随系统媒体音量）
+    private var mShutterPlayer: MediaPlayer? = null
+    // ★ 系统音效文件缺失时的兜底（ToneGenerator 走 STREAM_MUSIC，同样跟随媒体音量）
+    private var mShutterTone: ToneGenerator? = null
+    // ★ 快门音初始化已尝试且失败（避免每次拍照重复探测系统文件）
+    private var mShutterPlayerFailed = false
 
     private var mAutoRecordTimer: Timer? = null
     private var mAlarmPlayer: MediaPlayer? = null
@@ -1564,15 +1570,50 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         } finally { mAlarmPlayer = null }
     }
 
-    /** 播放拍照“咔嚓”快门音效（首次调用时懒加载） */
+    /**
+     * 播放拍照“咔嚓”快门音效（跟随系统媒体音量）：
+     * 优先 MediaPlayer 播放系统 camera_click 音效（USAGE_MEDIA → 音量由媒体音量控制）；
+     * 系统无该音效文件时回退 ToneGenerator(STREAM_MUSIC) 短音。
+     */
     private fun playShutter() {
         try {
-            val sound = mShutterSound ?: MediaActionSound().also {
-                it.load(MediaActionSound.SHUTTER_CLICK)
-                mShutterSound = it
+            var mp = mShutterPlayer
+            if (mp == null && !mShutterPlayerFailed) {
+                for (path in SHUTTER_SOUND_PATHS) {
+                    if (!File(path).canRead()) continue
+                    mp = try {
+                        MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                            )
+                            setDataSource(path)
+                            prepare()
+                        }
+                    } catch (t: Throwable) {
+                        Logger.e(TAG, "shutter sound load failed: $path", t)
+                        null
+                    }
+                    if (mp != null) break
+                }
+                if (mp != null) mShutterPlayer = mp else mShutterPlayerFailed = true
             }
-            sound.play(MediaActionSound.SHUTTER_CLICK)
-        } catch (_: Throwable) {}
+            if (mp != null) {
+                mp.seekTo(0)
+                mp.start()
+                return
+            }
+            // 兜底：系统音效文件不存在 → 短促提示音（同样走媒体音量通道）
+            val tone = mShutterTone ?: ToneGenerator(AudioManager.STREAM_MUSIC, 80).also {
+                mShutterTone = it
+            }
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
+        } catch (t: Throwable) {
+            mShutterPlayerFailed = true
+            Logger.e(TAG, "playShutter failed", t)
+        }
     }
 
     /**
@@ -2912,8 +2953,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         closePhoneCamera()
         mPhoneRefreshHandler.removeCallbacksAndMessages(null)
         stopAlarm()
-        try { mShutterSound?.release() } catch (_: Throwable) {}
-        mShutterSound = null
+        try { mShutterPlayer?.release() } catch (_: Throwable) {}
+        mShutterPlayer = null
+        try { mShutterTone?.release() } catch (_: Throwable) {}
+        mShutterTone = null
         mAutoRecordTimer?.cancel()
         mAutoRecordTimer = null
         mDetectHandler.removeCallbacksAndMessages(null)
@@ -3203,6 +3246,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val USB_RETRY_INTERVAL_MS = 2000L
         // ★ 新增：USB 最多重试次数
         private const val MAX_USB_RETRY = 5
+
+        // ★ 系统快门音效候选路径（AOSP/厂商常见路径，命中即用；全部缺失时回退 ToneGenerator）
+        private val SHUTTER_SOUND_PATHS = listOf(
+            "/system/media/audio/ui/camera_click.ogg",
+            "/system/media/audio/ui/Camera_click.ogg",
+            "/system_ext/media/audio/ui/camera_click.ogg",
+            "/product/media/audio/ui/camera_click.ogg",
+            "/vendor/media/audio/ui/camera_click.ogg",
+            "/oem/media/audio/ui/camera_click.ogg"
+        )
 
         private const val DEFAULT_MODEL = "yolo26m_640"
 
