@@ -64,16 +64,20 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 
 ## 运行截图 / Screenshots
 
-> 以下为 Android 真机（Samsung Galaxy）界面实拍截图；USB 探鱼摄像头实拍画面待插入设备后补充更新。
-> Real-device UI screenshots below (Samsung Galaxy); USB fish-finder camera captures will be added once the device is connected.
+> 以下为 Android 真机（Samsung Galaxy）界面实拍截图（1080×2640 竖屏，新版暗色 UI），已包含 USB 探鱼摄像头实拍画面与识别/自动录像效果。
+> Real-device UI screenshots below (Samsung Galaxy, 1080×2640, new dark UI), including USB fish-finder captures, AI detection and auto alarm recording.
 
-| 主界面 + YOLO 识别 / Main screen + YOLO detection | 识别设置 / Detection settings |
+| 主界面：USB 探鱼实拍 + 鲤鱼识别 + 变焦信息行 / USB fish-finder main screen | USB 水下识别（翘嘴）/ USB underwater detection |
 |---|---|
-| ![Main screen + YOLO detection](docs/screenshots/01_main_detect.jpg) | ![Detection settings](docs/screenshots/02_detect_settings.jpg) |
+| ![USB fish-finder main screen](docs/screenshots/Screenshot_20261215_010741_AI.jpg) | ![USB underwater detection](docs/screenshots/Screenshot_20261215_001747_AI.jpg) |
 
-| 首启隐私政策弹窗 / Privacy consent dialog | USB 探鱼实拍 / USB fish-finder capture |
+| 识别到目标自动录像 / Auto alarm recording | 识别设置 / Detection settings |
 |---|---|
-| ![Privacy consent](docs/screenshots/03_privacy_consent.jpg) | *待插入 USB 探鱼摄像头后更新 / To be updated after plugging in the USB fish-finder camera* |
+| ![Auto alarm recording](docs/screenshots/Screenshot_20261215_002038_AI.jpg) | ![Detection settings](docs/screenshots/Screenshot_20261215_010757_AI.jpg) |
+
+| 画面调节 / Picture settings | 自动记录时长 / Auto-record duration |
+|---|---|
+| ![Picture settings](docs/screenshots/Screenshot_20261215_010809_AI.jpg) | ![Auto-record duration](docs/screenshots/Screenshot_20261215_010830_AI.jpg) |
 
 ---
 
