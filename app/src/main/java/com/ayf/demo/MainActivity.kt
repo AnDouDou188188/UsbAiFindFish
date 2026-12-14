@@ -31,7 +31,13 @@ class MainActivity : AppCompatActivity() {
         setStatusBar()
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(viewBinding.root)
-        replaceDemoFragment(DemoFragment())
+        // ★ 仅在首次创建时添加主界面：Activity 因配置变更/进程恢复重建时，FragmentManager
+        //   会自动恢复已保存的 DemoFragment；旧实现无条件 replace 会导致新旧两个
+        //   DemoFragment（各自持有 USBMonitor/USB attach watcher）短暂并存，USB 事件被
+        //   重复处理，表现为授权弹窗重复、预览反复重连。
+        if (savedInstanceState == null) {
+            replaceDemoFragment(DemoFragment())
+        }
     }
 
     override fun onStart() {

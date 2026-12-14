@@ -5,9 +5,11 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -15,6 +17,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -50,6 +53,7 @@ import com.ayf.ausbc.camera.CameraUVC
 import com.ayf.ausbc.camera.ImageSequenceToMp4Encoder
 import com.ayf.ausbc.camera.PhoneCameraController
 import com.ayf.ausbc.render.env.RotateType
+import com.ayf.ausbc.utils.CameraUtils
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.MediaUtils
 import com.ayf.ausbc.utils.Utils
@@ -119,6 +123,19 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     private var mSavedUsbDevice: UsbDevice? = null
 
+    /**
+     * ★ USB 摄像头插入广播监听器（与 USBMonitor 解耦的独立监听）。
+     *
+     * 为什么需要：切到手机相机源时，closeUsbCamera() → unRegisterMultiCamera() 会
+     * 注销 USBMonitor（含它的 BroadcastReceiver）。此后插入摄像头，App 收不到任何
+     * 系统通知 —— 不弹授权、不提示、不切源，用户感知为「插上没反应」。
+     * 日志里 23:48:25.329 unRegister → 23:48:27.942 设备接入正是这个组合。
+     *
+     * 职责边界：本监听只做「发现设备」——当前已在 USB 源就交给 USBMonitor 走完整
+     * 授权/打开流程，否则提示并自动切到 USB 源。真正的打开仍由 USBMonitor 驱动。
+     */
+    private var mUsbAttachReceiver: BroadcastReceiver? = null
+
     // ★ USB 打开流程进行中标志（防重入）：折叠屏折叠/展开切换会重建 Activity，
     //   mSavedUsbDevice 不持久化（重建后为 null）；用本标志区分"正在打开"与"确实没连"，
     //   onResume 恢复逻辑据此避免打断注册回放/授权弹窗流程（防止重复开相机导致连接错乱/黑屏）
@@ -167,12 +184,19 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         showRecentMedia()
     }
 
+    /**
+     * 当前模型的全部识别类别。
+     * ★ 旧实现只读 native getClassNames()：进程刚启动/相机未打开时 native 还没加载模型，
+     *   g_class_names 为空 → 回退 FALLBACK_CLASSES（飞盘/风筝/雨伞/鸟 4 个 COCO 类），
+     *   与当前模型（yolo26m_640 80 类 / fishm_640 20 类）完全不符，弹窗里也看不到真正的类名。
+     *   现在与本地设置的当前模型同源：native 已加载同名模型时用 native 列表（与识别输出
+     *   label 严格对齐），否则直接读 assets/{model}.txt（与 native initYolo 的类别来源相同）。
+     */
     private val ALL_RECOGNIZE_CLASSES: List<String>
-        get() = try {
-            UVCCamera.getClassNames().toList().ifEmpty { FALLBACK_CLASSES }
-        } catch (_: Throwable) {
-            FALLBACK_CLASSES
-        }
+        get() = currentModelClasses()
+
+    /** assets/{model}.txt 类别列表缓存（避免每次打开弹窗重复读 assets） */
+    private val mClassListCache = mutableMapOf<String, List<String>>()
 
     private val mSelectedClasses = mutableSetOf<String>()
 
@@ -353,8 +377,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mViewBinding.captureBtn.setCaptureMode(mCameraMode)
         updateAllButtonUI()
         updateSourceButtonUI()
+        // ★ 变焦信息行初值（对齐鸿蒙：未打开前先显示上次保存的变焦倍率）
+        updateZoomValue(settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f))
 
         registerMediaObserver()
+        // ★ USB 插入感知：与 USBMonitor 解耦，保证任何源下插摄像头都有响应（见字段注释）
+        registerUsbAttachWatcher()
 
         // ============================================================
         // ★ 新增：HUD 摄像头胶囊点击回调（切换摄像头源）
@@ -446,6 +474,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 mUsbOpening = false
                 Logger.e(TAG, "registerMultiCamera failed", e)
             }
+            // ★ 兜底复位：监听器已在册时 registerMultiCamera 会直接返回，USBMonitor 也就
+            //   不会再回放 attach（它只对新设备回放），mUsbOpening 会永远停在 true，
+            //   导致 onResume 的恢复分支永远跳过。这里在超时后强制复位，由 onResume 接手。
+            mMainHandler.postDelayed({
+                if (mUsbOpening && !isCameraOpened() && !isCameraOpening()) {
+                    Logger.i(TAG, "usbOpening flag timeout, reset to allow resume recovery")
+                    mUsbOpening = false
+                }
+            }, 3000L)
         }
 
         super.initData()
@@ -471,7 +508,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
-     * 页面恢复：置前台标记并刷新 HUD；确保返回应用后状态是最新的。
+     * 页面恢复：置前台标记并刷新 HUD。
+     *
+     * ★ USB 源不在 resume 时重开相机（重要）：旧实现只要「未打开且无进行中流程」就
+     *   applySource(mSource, force = true) —— 而 force 会先 closeUsbCamera()（内部
+     *   unRegisterMultiCamera 注销监听）再 openUsbCamera()（重新 registerMultiCamera），
+     *   等于每一次 resume 都把整个 USB 会话重建一遍。而 USB 授权弹窗、系统对话框、
+     *   切后台回来都会触发 resume，于是形成：
+     *     resume → 建 USBMonitor → 申请权限弹窗 → Activity pause/resume → 再建……
+     *   日志里反复出现的 USBMonitor:Constructor + unRegister + destroy 就是这个循环，
+     *   用户感知为「界面重复进入、图标无法识别」。
+     *   现在：USB 的恢复完全交给 attach 广播驱动（onAttachDev → requestPermission →
+     *   onConnectDev → openCamera）；这里只幂等地确保监听在册（已注册则直接返回）。
      */
     override fun onResume() {
         super.onResume()
@@ -479,13 +527,30 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (!mRenderHandled || !isAdded || isDetached) return
         mMainHandler.postDelayed({
             if (!isAdded || isDetached || !mIsResumed) return@postDelayed
-            val needReopen = when (mSource) {
-                // ★ 折叠屏适配：重建后 mSavedUsbDevice 为 null，仅按"未打开且无进行中打开流程"判断；
-                //   registerMultiCamera 会对已插设备回放 onAttachDev → 自动重连正确摄像头
-                CameraSource.USB -> !isCameraOpened() && !mUsbOpening
-                else -> mPhoneCamera == null || !(mPhoneCamera?.isPreviewing ?: false)
+            when (mSource) {
+                CameraSource.USB -> {
+                    if (isCameraOpened() || isCameraOpening() || mUsbOpening) return@postDelayed
+                    // 幂等：已注册时 registerMultiCamera 内部会直接返回，不会新建监听器
+                    try {
+                        registerMultiCamera()
+                    } catch (_: Throwable) {
+                    }
+                    if (pickLiveUsbCamera() == null) {
+                        // 真的没设备：只提示，不主动重开
+                        showLoading("未连接\n请插入 USB 摄像头")
+                    } else {
+                        // 设备在线却没画面（监听已注册不会回放 attach）：主动走一次打开流程。
+                        // doOpenUsbManual 内部有 isCameraOpened/isCameraOpening 双重保护，
+                        // 不会拆掉正在建立的会话。
+                        doOpenUsbManual(0)
+                    }
+                }
+                else -> {
+                    if (mPhoneCamera == null || !(mPhoneCamera?.isPreviewing ?: false)) {
+                        applySource(mSource, force = true)
+                    }
+                }
             }
-            if (needReopen) applySource(mSource, force = true)
         }, 500L)
     }
 
@@ -540,6 +605,77 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
+     * 注册 USB 摄像头插入广播（幂等，已注册则跳过）。
+     *
+     * 与 USBMonitor 内部的 BroadcastReceiver 互不影响：本监听不关心授权和设备节点，
+     * 只解决「监听器被注销后插设备完全无感知」这个缺口。
+     *
+     * ★ Android 14（targetSdk 34）要求动态注册时显式声明导出性：
+     *   系统广播不受 RECEIVER_NOT_EXPORTED 影响，仍能正常接收。
+     */
+    private fun registerUsbAttachWatcher() {
+        if (mUsbAttachReceiver != null) return
+        val ctx = context ?: return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+                if (!isAdded || isDetached) return
+                val device = usbDeviceFrom(intent)
+                Logger.i(TAG, "usb attach broadcast: ${device?.deviceName} (${device?.vendorId}/${device?.productId}) source=$mSource")
+                // ★ 只响应真正的 UVC 视频设备（重要）：旧实现不校验设备类型，扩展牵里的
+                //   ASIX 网卡（0x0B95:0x1790）等非视频设备每 1-2 秒重枚举一次，在手机源下
+                //   反复触发「检测到 USB 摄像头，正在切换」→ 预览反复跳源/闪烁。
+                //   过滤条件与 pickLiveUsbCamera 一致（USB_CLASS_VIDEO 接口）。
+                if (device == null || !CameraUtils.isUsbCamera(device)) return
+                // 已在 USB 源：USBMonitor 会完成授权/打开，这里不插手
+                if (mSource == CameraSource.USB) return
+                mMainHandler.post {
+                    if (!isAdded || isDetached || !mIsResumed) return@post
+                    if (isCapturingVideoOrAudio) {
+                        showTip("检测到 USB 摄像头，结束录像后可切换", isError = true, durationMs = 3500L)
+                        return@post
+                    }
+                    showTip("检测到 USB 摄像头，正在切换")
+                    applySource(CameraSource.USB, force = false)
+                }
+            }
+        }
+        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                ctx.registerReceiver(receiver, filter)
+            }
+            mUsbAttachReceiver = receiver
+        } catch (t: Throwable) {
+            Logger.w(TAG, "register usb attach watcher failed", t)
+        }
+    }
+
+    /** 注销 USB 插入广播（与 [registerUsbAttachWatcher] 配对） */
+    private fun unregisterUsbAttachWatcher() {
+        val receiver = mUsbAttachReceiver ?: return
+        mUsbAttachReceiver = null
+        try {
+            context?.unregisterReceiver(receiver)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 兼容 API 33 前后两种 getParcelableExtra 签名 */
+    private fun usbDeviceFrom(intent: Intent): UsbDevice? = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /**
      * GL 渲染环境就绪回调：非 USB 源延迟重开相机，并恢复 HUD 就绪提示。
      * 注意：必须在 EGL 初始化成功后才能操作 RenderManager。
      */
@@ -579,6 +715,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private fun clearAllCameraState() {
         stopDetectionLoop()
         stopPhoneRefreshLoop()
+        // ★ 相机已关闭/出错：清空变焦信息行的摄像头名称与分辨率，避免残留上一台设备信息
+        clearCameraInfo()
         try { UVCCamera.clearDetections() } catch (_: Throwable) {}
         mPhoneOverlay?.apply {
             recognizeEnabled = false
@@ -630,6 +768,21 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun handleCameraClosed() {
         mUsbOpening = false
+        // ★ USB 拔出/关闭时若正在录像：底层 muxer 已在 closeCameraInternal→releaseEncodeProcessor
+        //   中释放，但 DemoFragment 侧的录制 UI 状态（isCapturingVideoOrAudio/计时器/按钮）
+        //   不会收到 onComplete 回调，会永久卡在“录制中”，导致重插后无法再次录像。
+        //   这里主动复位录制 UI（不触碰已释放的 native 句柄）。
+        if (isCapturingVideoOrAudio) {
+            isCapturingVideoOrAudio = false
+            stopMediaTimer()
+            if (isViewAlive()) {
+                mViewBinding.captureBtn.setCaptureVideoState(CaptureMediaView.CaptureVideoState.UNDO)
+                mViewBinding.modeSwitchLayout.visibility = View.VISIBLE
+                mViewBinding.albumPreviewIv.visibility = View.VISIBLE
+                mViewBinding.lensFacingBtn1.visibility = View.VISIBLE
+                mViewBinding.recTimerLayout.visibility = View.GONE
+            }
+        }
         clearAllCameraState()
         if (mSource == CameraSource.USB) showLoading("未连接\n请插入 USB 摄像头")
         stopAlarm()
@@ -696,6 +849,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         updateAllButtonUI()
         ensureYoloLoaded()
         startDetectionLoop()
+        // ★ 对齐鸿蒙 cameraInfo：刷新变焦气泡 + 摄像头名称 + 分辨率（当前/最大）
+        updateZoomValue(mCurrentZoom)
+        updateCameraInfo()
         showTip(safeString(R.string.openedsuccess, "已打开"))
 
         // ★ 恢复水平旋转：USB 相机每次打开时 RenderManager 的旋转会被重置为默认值，
@@ -726,21 +882,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         if (modelName == mLoadedModelName && UVCCamera.getCurrentModel() == modelName) {
             val classes = try { UVCCamera.getClassNames().toList() } catch (_: Throwable) { emptyList() }
-            // ★ 只在"该模型从未保存过类别选择"时默认全选；
-            //   用户手动清空（保存为空串）后不再自动恢复
-            if (classes.isNotEmpty() && !settingsPrefs.contains(classKeyFor(modelName))) {
-                mSelectedClasses.addAll(classes)
-                saveSelectedClasses()
+            if (classes.isNotEmpty()) {
+                // ★ 统一解析已选类别：未保存过/旧版脏空值 → 默认全选；用户主动清空 → 保持空
+                mSelectedClasses.clear()
+                mSelectedClasses.addAll(resolveSelectedClasses(modelName, classes))
+                saveSelectedClasses(modelName)
             }
             return
         }
 
         Thread {
-            // ★ 先取该模型的已保存选择：contains=true 表示用户选择过（空串=用户主动清空）
-            val classKey = classKeyFor(modelName)
-            val hasSaved = settingsPrefs.contains(classKey)
-            val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
-                .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val ok = try { UVCCamera.initYolo(modelName) }
             catch (t: Throwable) { Logger.e(TAG, "initYolo failed", t); false }
             mMainHandler.post {
@@ -750,13 +901,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                     val classes = try { UVCCamera.getClassNames().toList() }
                     catch (_: Throwable) { emptyList() }
                     if (classes.isNotEmpty()) {
+                        // ★ 统一解析已选类别（同幂等分支）：默认全选，用户主动清空保持空
                         mSelectedClasses.clear()
-                        if (hasSaved) {
-                            mSelectedClasses.addAll(savedSet.intersect(classes.toSet()))
-                        } else {
-                            mSelectedClasses.addAll(classes)
-                        }
-                        saveSelectedClasses()
+                        mSelectedClasses.addAll(resolveSelectedClasses(modelName, classes))
+                        saveSelectedClasses(modelName)
                     }
                     updateAllButtonUI()
                 } else {
@@ -907,14 +1055,51 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         hud.yoloModelName = currentModelBaseName()
     }
 
+    /**
+     * 用户当前选择的 YOLO 模型全名（含分辨率后缀，如 yolo26m_640）。
+     *
+     * ★ 以本地设置为准，而不是 native 的 getCurrentModel()：
+     *   native 的 g_current_model 初始值是旧默认名 yolov26n_320（assets 中并不存在），
+     *   在模型尚未加载完成前 HUD / 设置弹窗会把它当“当前模型”显示；
+     *   模型选择器又因这个名字不在列表里而默认选中第一项 fishm_640，
+     *   表现为「HUD 显示 yolov26n，点开实际是 fishm_640」的错乱。
+     *   本地设置只在模型切换成功后才写入，始终等于“实际应生效的模型”。
+     */
+    private fun currentModelName(): String {
+        return settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+    }
+
     /** 当前 YOLO 模型基础名（去掉 _640/_320 后缀，如 yolo26m_640 → yolo26m） */
     private fun currentModelBaseName(): String {
-        val model = try {
-            UVCCamera.getCurrentModel()?.takeIf { it.isNotEmpty() }
-        } catch (_: Throwable) { null }
-            ?: settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL)
-            ?: DEFAULT_MODEL
-        return model.removeSuffix("_640").removeSuffix("_320")
+        return currentModelName().removeSuffix("_640").removeSuffix("_320")
+    }
+
+    /**
+     * 解析当前模型（本地设置 currentModelName()）的完整类别列表：
+     *   1) native 已加载同名模型 → 直接用 native getClassNames()（与识别结果 label 对齐）；
+     *   2) 否则从 assets/{model}.txt 逐行读取并缓存（与 native initYolo 读取的类别文件一致）。
+     */
+    private fun currentModelClasses(): List<String> {
+        val model = currentModelName()
+        val nativeModel = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { "" }
+        if (nativeModel == model) {
+            val names = try { UVCCamera.getClassNames()?.toList() } catch (_: Throwable) { null }
+            if (!names.isNullOrEmpty()) return names
+        }
+        mClassListCache[model]?.let { return it }
+        val fromAssets = try {
+            context?.assets?.open("${model}.txt")?.bufferedReader()?.use { reader ->
+                reader.readLines().map { it.trim() }.filter { it.isNotEmpty() }
+            } ?: emptyList()
+        } catch (t: Throwable) {
+            Logger.w(TAG, "read classes for $model from assets failed", t)
+            emptyList()
+        }
+        if (fromAssets.isNotEmpty()) {
+            mClassListCache[model] = fromAssets
+            return fromAssets
+        }
+        return FALLBACK_CLASSES
     }
 
     /**
@@ -947,8 +1132,83 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             val sb = mViewBinding.brightnessSb
             // 同步滑条（setProgress 会回调 onSeeking → applyZoom，但同值判定后不会死循环）
             if (kotlin.math.abs(sb.getProgressFloat() - v) > 0.001f) sb.setProgress(v)
+            // ★ 常驻变焦信息行：实时刷新当前倍数气泡（>1x 青色高亮，对齐鸿蒙）
+            updateZoomValue(v)
         }
         if (persist) settingsPrefs.edit().putFloat(KEY_ZOOM_SCALE, v).apply()
+    }
+
+    /**
+     * 刷新变焦倍率气泡（对齐鸿蒙 BottomPanel）：1x 半透明黑底白边，>1x 青色高亮。
+     *
+     * @param zoom 当前生效倍率
+     */
+    private fun updateZoomValue(zoom: Float) {
+        if (!isViewAlive()) return
+        val tv = mViewBinding.zoomValueTv
+        tv.text = String.format(Locale.US, "%.1fx", zoom)
+        tv.setBackgroundResource(
+            if (zoom > 1.001f) R.drawable.bg_zoom_chip_on else R.drawable.bg_zoom_chip_off
+        )
+    }
+
+    /**
+     * 刷新变焦信息行的摄像头名称与分辨率（对齐鸿蒙 cameraInfo）：
+     *   USB 源 → USB 产品名（空则回退「USB 摄像头」）+ 当前预览分辨率 + 支持最大分辨率；
+     *   手机源 → 前/后置摄像头名 + 当前预览分辨率 + 支持最大分辨率。
+     */
+    private fun updateCameraInfo() {
+        if (!isViewAlive()) return
+        var name: String
+        var curW = 0
+        var curH = 0
+        var maxW = 0
+        var maxH = 0
+        when (mSource) {
+            CameraSource.USB -> {
+                val cam = try { getCurrentCamera() as? CameraUVC } catch (_: Throwable) { null }
+                name = try { cam?.device?.productName?.trim() ?: "" } catch (_: Throwable) { "" }
+                if (name.isEmpty()) name = "USB 摄像头"
+                try {
+                    val cur = getCurrentPreviewSize()
+                    if (cur != null) { curW = cur.width; curH = cur.height }
+                } catch (_: Throwable) {}
+                try {
+                    // ★ 支持的最大分辨率：遍历 UVC 协商出的全部尺寸取面积最大者
+                    //   （getAllPreviewSizes 内部缓存 supportedSizeList，不会反复 JNI 查询）
+                    val max = cam?.getAllPreviewSizes(null)
+                        ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+                    if (max != null) { maxW = max.width; maxH = max.height }
+                } catch (_: Throwable) {}
+            }
+            else -> {
+                name = if (mSource == CameraSource.PHONE_FRONT) "手机前置摄像头" else "手机后置摄像头"
+                mPhoneCamera?.let {
+                    curW = it.previewWidth
+                    curH = it.previewHeight
+                    maxW = it.maxPreviewWidth
+                    maxH = it.maxPreviewHeight
+                }
+            }
+        }
+        val info = mViewBinding.zoomCameraInfoTv
+        if (curW <= 0 || curH <= 0) {
+            info.text = name
+            return
+        }
+        val curArea = curW.toLong() * curH
+        val maxArea = maxW.toLong() * maxH
+        info.text = if (maxArea > curArea) {
+            "$name  ${curW}×${curH} · 最大 ${maxW}×${maxH}"
+        } else {
+            "$name  ${curW}×${curH}（最大）"
+        }
+    }
+
+    /** 清空变焦信息行的摄像头名称与分辨率（相机关闭/出错时调用） */
+    private fun clearCameraInfo() {
+        if (!isViewAlive()) return
+        mViewBinding.zoomCameraInfoTv.text = ""
     }
 
 
@@ -961,6 +1221,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun applySource(src: CameraSource, force: Boolean) {
         if (!force && src == mSource) return
+        // ★ 强制重开但当前源已正常出画面时直接返回：旧实现无论是否已打开都会走一遍
+        //   close → 300ms → open，每次 onResume / 重试都白白重建一次 USB 会话，
+        //   而每次重建都会触发 USBMonitor 新建与授权弹窗，形成重建风暴。
+        if (force && src == mSource) {
+            val alive = when (src) {
+                CameraSource.USB -> isCameraOpened()
+                else -> mPhoneCamera?.isPreviewing == true
+            }
+            if (alive) return
+        }
         if (isViewAlive()) {
             mTipUntil = Long.MAX_VALUE
             mViewBinding.uvcLogoIv.visibility = View.VISIBLE
@@ -996,6 +1266,43 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 }
                 if (!isOpen) {
                     val failed = src
+                    if (oldSource == src) {
+                        // ★ 修复无限重连抖动：当 oldSource 与 src 相同时（当前源本就是 USB，
+                        //   只是被强制重开），旧逻辑的“回退到 oldSource”等于回退到自己，
+                        //   会变成：重开 USB → 失败 → 再回退 → 再重开…… 每 9 秒一次，
+                        //   预览在手机相机/USB 之间反复闪跳（日志里反复出现
+                        //   USBMonitor:Constructor + openDevice failed 就是这个循环）。
+                        //   这里改为只提示，不再自动重试；真正的重连由 USB attach 广播
+                        //   （CameraFragment.onAttachDev → requestPermission）驱动。
+                        mUsbOpening = false
+                        if (failed == CameraSource.USB) {
+                            showLoading("未连接\n请插入 USB 摄像头")
+                            showTip("USB 未就绪，请重新插入或检查授权", isError = true, durationMs = 3000L)
+                        }
+                        return@postDelayed
+                    }
+                    // ★ USB 源失败不自动弹回上一个源（重要）：
+                    //   旧实现在 6 秒后无条件 mSource = oldSource 并直接 openPhoneCamera()，
+                    //   形成固定周期震荡：「点 USB → 6s 无设备 → 自动弹回手机相机 → 用户再点 USB
+                    //   → 再弹回」，日志里 23:48:33.70→40.02→48.14→49.70→56.03 精确吻合。
+                    //   更严重的是回退路径直接调 openXxxCamera()，绕过了 applySource 的关闭步骤，
+                    //   失败源的资源从未释放（USB 源的 registerMultiCamera 不会 unRegister），
+                    //   累积出多个监听同一 UsbManager 的 USBMonitor，一次插入被放大成多次。
+                    //   正确语义：停留在 USB 源等待设备，由 attach 广播驱动打开。
+                    if (failed == CameraSource.USB) {
+                        mUsbOpening = false
+                        if (mSource == CameraSource.USB) {
+                            showLoading("未连接\n请插入 USB 摄像头")
+                            showTip("USB 未就绪，请重新插入或检查授权", isError = true, durationMs = 3000L)
+                        }
+                        return@postDelayed
+                    }
+                    // 非 USB 源失败（例如手机相机被占用）：回退到上一个源。
+                    // ★ 回退前必须先真正关闭失败的源，否则它的资源/监听器不会释放
+                    when (failed) {
+                        CameraSource.USB -> closeUsbCamera()
+                        else -> closePhoneCamera()
+                    }
                     mSource = oldSource
                     settingsPrefs.edit().putInt(KEY_CAMERA_SOURCE, oldSource.ordinal).apply()
                     updateSourceButtonUI()
@@ -1033,16 +1340,31 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun openUsbCamera() {
         mUsbOpening = true
+        // ★ 修复「YOLO 能识别但屏幕无画面」：切源时 clearAllCameraViews() 会把 initView()
+        //   加入容器的唯一 USB 预览视图移除，而 openCamera() 仍使用这个已脱离窗口的
+        //   TextureView → SurfaceTexture 与显示层解绑，渲染与识别照常但屏幕黑屏。
+        //   打开前把预览视图重新挂回容器。
+        ensureCameraViewAttached()
         showLoading("正在请求 USB 授权…\n如弹出系统窗口请点「允许」")
         try { registerMultiCamera() } catch (_: Throwable) {}
 
-        // ① 首次尝试：2.5s 后（给用户点「允许」的反应时间）
+        // ⓪ 快速路径：设备已在线（系统已记住授权）时立即打开，不再固定等 2.5 秒。
+        //   旧实现无论授权是否已存在都等满 2.5s 才第一次尝试，“切到 USB 要等很久”的直接原因之一。
         mMainHandler.postDelayed({
             if (!isAdded || isDetached) return@postDelayed
             if (mSource != CameraSource.USB) return@postDelayed
-            if (isCameraOpened()) return@postDelayed
+            if (isCameraOpened() || isCameraOpening()) return@postDelayed
+            if (pickLiveUsbCamera() == null) return@postDelayed
             doOpenUsbManual(0)
-        }, 2500L)
+        }, 600L)
+
+        // ① 首次尝试（兼底）：1.2s 后（给用户点「允许」的反应时间）
+        mMainHandler.postDelayed({
+            if (!isAdded || isDetached) return@postDelayed
+            if (mSource != CameraSource.USB) return@postDelayed
+            if (isCameraOpened() || isCameraOpening()) return@postDelayed
+            doOpenUsbManual(0)
+        }, 1200L)
 
         // ② 8s 后仍未打开 → 换更友好的提示（不放弃，继续等到 15s）
         mMainHandler.postDelayed({
@@ -1068,9 +1390,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private fun doOpenUsbManual(retry: Int) {
         if (!isAdded || isDetached) return
         if (mSource != CameraSource.USB) return
-        if (isCameraOpened()) return
+        // ★ 已出画面 或 正在打开中 都不重复触发：打开中的空窗期长达 2s，
+        //   旧逻辑只看 isCameraOpened() → 会调 switchCamera 把正在建立的会话拆掉，
+        //   导致「永远是正在打开、永远出不了画面」。
+        if (isCameraOpened() || isCameraOpening()) return
 
-        val device = mSavedUsbDevice
+        // ★ 修复「插入失败/不弹授权/死等 27 秒」：旧实现在无实时设备时回退到缓存的
+        //   mSavedUsbDevice（已拔出的旧 UsbDevice），对它调 requestPermission ——
+        //   系统对不存在的设备既不弹窗也不回调，界面无限期停在「请求授权」；
+        //   偶尔 hasPermission 命中系统缓存为 true → 直接 openDevice 返回 null →
+        //   "could not connect to device"。现在只认实时在线的设备：没有就重试等待，
+        //   真正的设备到来由 USBMonitor 的 attach 广播驱动。
+        val device = pickLiveUsbCamera()
         if (device == null) {
             // 设备还没识别到（刚插入 / 权限未授予）
             if (retry < MAX_USB_RETRY) {                         // ★ 3 → MAX_USB_RETRY(5)
@@ -1085,6 +1416,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
             return
         }
+        // 刷新缓存，保证后续 handleCameraOpened 与切换逻辑拿到的是当前设备
+        mSavedUsbDevice = device
 
         try {
             showLoading("正在打开 USB 摄像头…\n如弹出授权窗口请点「允许」")
@@ -1100,6 +1433,22 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 showLoading("USB 摄像头打开失败\n请重新插拔或检查授权")
                 showTip("打开 USB 失败，请重新插拔并授权", isError = true)
             }
+        }
+    }
+
+    /**
+     * ★ 从实时 USB 设备列表中挑选一个在线的 UVC 摄像头（对齐鸿蒙重新扫描）。
+     *   拔插后 deviceId 变化，缓存设备已失效，必须重新枚举。
+     *   返回 null 表示当前无可用 UVC 设备。
+     */
+    private fun pickLiveUsbCamera(): UsbDevice? {
+        return try {
+            // ★ 只接受真正的 UVC 视频设备。旧实现在找不到摄像头时回退 firstOrNull()，
+            //   会把扩展牵里的 ASIX 网卡/USB Hub 当作摄像头去打开，必然失败并卡住流程。
+            getDeviceList()?.firstOrNull { CameraUtils.isUsbCamera(it) }
+        } catch (t: Throwable) {
+            Logger.w(TAG, "pickLiveUsbCamera failed", t)
+            null
         }
     }
 
@@ -1182,6 +1531,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                     mViewBinding.brightnessSb.setProgress(lastZoom.coerceIn(1.0f, c.getMaxZoom()))
                     // ★ 会话就绪后立即恢复变焦（对齐鸿蒙：切换摄像头/重开不丢倍率）
                     mPhoneCamera?.setZoom(lastZoom)
+                    // ★ 对齐鸿蒙 cameraInfo：刷新变焦气泡 + 摄像头名称 + 分辨率（当前/最大）
+                    updateZoomValue(mCurrentZoom)
+                    updateCameraInfo()
 
                     showTip("已打开")
                 }
@@ -1804,6 +2156,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         fun rebuildClassGrid() {
             val classes = ALL_RECOGNIZE_CLASSES
+            // ★ 修订「类名默认不勾选」：统一按 resolveSelectedClasses 解析并回写：
+            //   从未保存过 → 默认全部勾选；旧版 bug 写入的空值（无“主动清空”标记）→ 同样恢复全选；
+            //   用户在弹窗里主动“清空 + 确定”才保持空。
+            mSelectedClasses.clear()
+            mSelectedClasses.addAll(resolveSelectedClasses(currentModelName(), classes))
+            saveSelectedClasses()
             grid.removeAllViews()
             grid.columnCount = 2
 
@@ -1850,8 +2208,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             grid.requestLayout()
         }
 
-        val currentModel = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { DEFAULT_MODEL }
-        currentModelTv.text = currentModel.ifEmpty { DEFAULT_MODEL }
+        // ★ 以本地设置为准（与 HUD 同源）：避免 native 尚未加载模型时显示旧默认名 yolov26n_320
+        val currentModel = currentModelName()
+        currentModelTv.text = currentModel
         rebuildClassGrid()
 
         switchModelBtn?.setOnClickListener {
@@ -1863,7 +2222,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         switchSizeBtn?.setOnClickListener {
             val sizes = arrayOf("320", "640")
-            val idx = sizes.indexOf(mInputSize.toString()).coerceAtLeast(0)
+            // ★ 未命中时传 -1（不预选任何项），不再 coerceAtLeast(0) 误选第一项
+            val idx = sizes.indexOf(mInputSize.toString())
             MaterialDialog(ctx).show {
                 title(text = "选择输入尺寸")
                 listItemsSingleChoice(items = sizes.toList(), initialSelection = idx) { _, index, _ ->
@@ -1948,6 +2308,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
         val baseName = modelName.removeSuffix("_320").removeSuffix("_640")
         val newModelName = "${baseName}_${newSize}"
+        val oldSize = mInputSize
         showTip("正在切换到 ${newSize} 输入 …", durationMs = 6000L)
 
         Thread {
@@ -1959,6 +2320,14 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             mMainHandler.post {
                 if (!isAdded || isDetached) return@post
                 if (!ok) {
+                    // ★ 失败回滚（立即生效不能留下半套状态）：
+                    //   native 的 input size 已被改成 newSize，且 self-test 失败时旧 g_yolo
+                    //   可能已被销毁；这里恢复旧尺寸并幂等重新 initYolo(oldModel)
+                    //   （旧模型仍完好时直接命中 native 缓存，几乎零开销）。
+                    try {
+                        UVCCamera.setInputSize(oldSize)
+                        UVCCamera.initYolo(modelName)
+                    } catch (_: Throwable) {}
                     showTip("切换失败: 未找到 $newModelName.param", isError = true, durationMs = 5000L)
                     return@post
                 }
@@ -1969,12 +2338,13 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                     .putString(KEY_CURRENT_MODEL, newModelName)
                     .apply()
 
-                mSelectedClasses.clear()
                 val newClasses = try { UVCCamera.getClassNames().toList() }
                 catch (_: Throwable) { emptyList() }
                 if (newClasses.isNotEmpty()) {
-                    mSelectedClasses.addAll(newClasses)
-                    saveSelectedClasses()
+                    // ★ 统一解析：尊重该模型已保存的选择，未保存/脏空值默认全选
+                    mSelectedClasses.clear()
+                    mSelectedClasses.addAll(resolveSelectedClasses(newModelName, newClasses))
+                    saveSelectedClasses(newModelName)
                 }
                 currentModelTv.text = newModelName
                 currentSizeTv?.text = newSize.toString()
@@ -1999,8 +2369,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             showTip("assets/ 下未发现任何模型", isError = true)
             return
         }
-        val currentName = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { "" }
-        val selectedIndex = models.indexOf(currentName).coerceAtLeast(0)
+        // ★ 与 HUD/设置同源：用本地设置匹配当前模型；未命中时 selectedIndex = -1（不选中任何项）。
+        //   旧代码取 native getCurrentModel()（未加载时为不存在的 yolov26n_320），
+        //   再 coerceAtLeast(0) 会把列表第一项 fishm_640 错误地标成当前模型。
+        val currentName = currentModelName()
+        val selectedIndex = models.indexOf(currentName)
 
         MaterialDialog(ctx).show {
             title(text = "选择识别模型")
@@ -2021,6 +2394,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun switchModel(modelName: String, currentModelTv: TextView, onSwitched: (() -> Unit)? = null) {
         val inferredSize = inferInputSize(modelName)
+        val oldModel = currentModelName()
+        val oldSize = mInputSize
         try { UVCCamera.setInputSize(inferredSize) } catch (_: Throwable) {}
         mInputSize = inferredSize
 
@@ -2032,6 +2407,13 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             mMainHandler.post {
                 if (!isAdded || isDetached) return@post
                 if (!ok) {
+                    // ★ 失败回滚：native 的 input size 与本地 mInputSize 均已被改成新模型的尺寸，
+                    //   若不恢复，后续旧模型会按错误输入尺寸预处理（精度下降/识别异常）
+                    mInputSize = oldSize
+                    try {
+                        UVCCamera.setInputSize(oldSize)
+                        UVCCamera.initYolo(oldModel)
+                    } catch (_: Throwable) {}
                     showTip("切换模型失败: $modelName", isError = true, durationMs = 3500L)
                     return@post
                 }
@@ -2048,17 +2430,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                     mSelectedClasses.clear()
                     showTip("模型 $modelName 无类别文件", isError = true, durationMs = 5000L)
                 } else {
-                    val classKey = classKeyFor(modelName)
-                    val hasSaved = settingsPrefs.contains(classKey)   // 保存过（可能为空=用户清空）
-                    val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
-                        .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                    // ★ 统一解析：切换模型后恢复该模型已保存的选择；未保存/旧版脏空值默认全选
                     mSelectedClasses.clear()
-                    if (hasSaved) {
-                        mSelectedClasses.addAll(savedSet.intersect(newClasses.toSet()))
-                    } else {
-                        mSelectedClasses.addAll(newClasses)
-                    }
-                    saveSelectedClasses()
+                    mSelectedClasses.addAll(resolveSelectedClasses(modelName, newClasses))
+                    saveSelectedClasses(modelName)
                 }
                 mRecognizeConfidence = settingsPrefs.getFloat(confKeyFor(modelName), 0.15f)
                 try { UVCCamera.setRecognizeConfidence(mRecognizeConfidence) } catch (_: Throwable) {}
@@ -2302,13 +2677,54 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         } else {
             CaptureMediaView.CaptureMode.MODE_CAPTURE_PIC
         }
+
+        // ★ 启动即把识别/运动/水深等全局开关统一下发 native（native 侧是全局静态量，
+        //   不依赖相机是否已打开）。旧实现要等到 handleCameraOpened 才补发，相机打开前
+        //   这些值在 native 侧仍是旧默认（置信度 0.4 / 运动阈值 0.05 等）。
+        try {
+            UVCCamera.setRecognizeEnabled(mRecognizeEnabled)
+            UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
+            UVCCamera.setMotionThreshold(mMotionThreshold)
+            UVCCamera.setMotionEnabled(mMotionEnabled)
+            UVCCamera.setDepthMaxCm(mDepthMaxCm)
+            UVCCamera.setDepthEnabled(mDepthEnabled)
+        } catch (t: Throwable) {
+            Logger.w(TAG, "push settings to native failed", t)
+        }
     }
 
-    /** 持久化勾选的识别类别列表（逗号分隔） */
-    private fun saveSelectedClasses() {
-        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+    /**
+     * 统一解析某模型的已选类别集合（修订「类名默认不勾选」）：
+     *   1) 有保存值且与当前模型类目有交集 → 用保存值（保留用户的部分勾选）；
+     *   2) 从未保存过 → 默认全选；
+     *   3) 保存值为空但【没有】"主动清空"标记 → 视为旧版本 bug 写入的脏数据，恢复默认全选
+     *      （旧实现里相机未加载模型时打开弹窗，界面是回退的 4 个兜底类且全不勾，
+     *       点确定会把空串写进 prefs，之后永远不再默认全选）；
+     *   4) 保存值为空且有"主动清空"标记（用户在弹窗中清空并确定）→ 尊重用户选择保持空。
+     */
+    private fun resolveSelectedClasses(modelName: String, classes: List<String>): Set<String> {
+        if (classes.isEmpty()) return emptySet()
+        val classKey = classKeyFor(modelName)
+        val hasSaved = settingsPrefs.contains(classKey)
+        val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
+            .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val kept = savedSet.intersect(classes.toSet())
+        if (kept.isNotEmpty()) return kept
+        val explicitlyCleared = settingsPrefs.getBoolean(classClearedKeyFor(modelName), false)
+        if (!hasSaved || !explicitlyCleared) return classes.toSet()
+        return emptySet()
+    }
+
+    /**
+     * 持久化勾选的识别类别列表（逗号分隔）。
+     * 同时写入/清除"主动清空"标记：空集合只在用户主动清空后才会被下次解析尊重。
+     *
+     * @param model 目标模型名，默认取当前设置的模型
+     */
+    private fun saveSelectedClasses(model: String = currentModelName()) {
         settingsPrefs.edit()
             .putString(classKeyFor(model), mSelectedClasses.joinToString(","))
+            .putBoolean(classClearedKeyFor(model), mSelectedClasses.isEmpty())
             .apply()
     }
 
@@ -2948,6 +3364,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     override fun onDestroyView() {
         super.onDestroyView()
         unregisterMediaObserver()
+        unregisterUsbAttachWatcher()
         stopDetectionLoop()
         stopPhoneRefreshLoop()
         closePhoneCamera()
@@ -3269,6 +3686,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private val FALLBACK_CLASSES = listOf("飞盘", "风筝", "雨伞", "鸟")
 
         private fun classKeyFor(model: String) = "recognize_classes_$model"
+        /** ★ "用户主动清空"标记键：用于区分旧版本 bug 写入的空串 与 用户主动清空 */
+        private fun classClearedKeyFor(model: String) = "recognize_classes_cleared_$model"
         private fun confKeyFor(model: String)  = "recognize_confidence_$model"
     }
 }

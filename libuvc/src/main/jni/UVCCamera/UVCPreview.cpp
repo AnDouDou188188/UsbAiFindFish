@@ -99,15 +99,17 @@ static pthread_mutex_t g_class_names_mutex = PTHREAD_MUTEX_INITIALIZER;
 // ================================================================
 // ★ 当前模型名 / 输入尺寸
 //   模型位于 assets 根目录：{model}.param / {model}.bin / {model}.txt
-//   默认 yolov26n_320
-//   输入尺寸支持 320 / 640（对应两组独立的 .param/.bin 文件）
+//   默认 yolo26m_640：assets 中只有 fishm_640 / yolo26m_640 两套模型。
+//   旧默认值 yolov26n_320 在 assets 中不存在，导致 CameraUVC 每次打开时的
+//   无参 initYolo() 必然失败（日志 "model files not found"），随后
+//   demo 层再用真实模型重加载一次，白白多耗约 1 秒。
 // ================================================================
-static const char* DEFAULT_MODEL_NAME = "yolov26n_320";
+static const char* DEFAULT_MODEL_NAME = "yolo26m_640";
 static std::string g_current_model = DEFAULT_MODEL_NAME;
 static pthread_mutex_t g_model_mutex = PTHREAD_MUTEX_INITIALIZER;
 
-// ★★★ 新增：当前模型输入尺寸（320 / 640）★★★
-static std::atomic<int> g_input_size(320);
+// ★★★ 新增：当前模型输入尺寸（320 / 640），必须与 DEFAULT_MODEL_NAME 的后缀一致 ★★★
+static std::atomic<int> g_input_size(640);
 // ★★★ 新增：记录上次加载使用的尺寸，用于缓存判断 ★★★
 static int g_loaded_input_size = -1;
 
@@ -1204,6 +1206,12 @@ void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {
         }
         pthread_cond_signal(&capture_sync);
         uvc_stop_streaming(mDeviceHandle);
+    } else {
+        // ★ 启动取流失败时必须明确上报并幂等回收：uvc_start_streaming 内部可能已
+        //   claim streaming 接口后再失败，若不再 stop 一次，下一次拔插/重连会因
+        //   接口仍被占用而 uvc_open 返回 -99(EBUSY)，表现为“必须反复插拔才能用”。
+        LOGE("uvc_start_streaming failed:err=%d", result);
+        uvc_stop_streaming(mDeviceHandle);
     }
     EXIT();
 }
@@ -1652,6 +1660,13 @@ LOGE("initYolo self-test std::exception: %s", e.what());
 LOGE("initYolo self-test unknown exception");
 }
 if (!self_ok) {
+// ★ 失败回滚类别列表：上面 load_class_names_for_model(target_model) 已把全局类别换成新模型的，
+//   但 g_current_model 仍指向旧模型；不恢复会让旧检测结果按新模型类名解读（类别错乱）
+std::string old_model;
+pthread_mutex_lock(&g_model_mutex);
+old_model = g_current_model;
+pthread_mutex_unlock(&g_model_mutex);
+if (!old_model.empty()) load_class_names_for_model(old_model);
 delete newYolo;
 pthread_mutex_unlock(&g_yolo_init_mutex);
 return JNI_FALSE;
@@ -1750,8 +1765,23 @@ return result;
 }
 
 // ★ 获取当前模型的类别列表
+// ★ 修订「类名默认不勾选/类别显示错误」：进程刚启动、相机尚未打开时 g_class_names 还是空的，
+//   旧逻辑直接返回空数组，Kotlin 侧只能回退到 4 个 COCO 兜底类（飞盘/风筝/雨伞/鸟），
+//   与当前模型（默认 yolo26m_640 共 80 类）完全不符。这里按当前模型名即时从 assets 读取。
 extern "C" JNIEXPORT jobjectArray JNICALL
         Java_com_ayf_uvc_UVCCamera_nativeGetClassNames(JNIEnv* env, jclass clazz) {
+{
+pthread_mutex_lock(&g_class_names_mutex);
+bool empty = g_class_names.empty();
+pthread_mutex_unlock(&g_class_names_mutex);
+if (empty) {
+pthread_mutex_lock(&g_model_mutex);
+std::string cur = g_current_model;
+pthread_mutex_unlock(&g_model_mutex);
+if (cur.empty()) cur = DEFAULT_MODEL_NAME;
+load_class_names_for_model(cur);
+}
+}
 pthread_mutex_lock(&g_class_names_mutex);
 std::vector<std::string> names = g_class_names;
 pthread_mutex_unlock(&g_class_names_mutex);

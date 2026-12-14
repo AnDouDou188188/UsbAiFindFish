@@ -16,6 +16,7 @@
 package com.ayf.demo
 
 import android.content.Intent
+import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -32,6 +33,9 @@ import androidx.appcompat.app.AppCompatActivity
  *   不初始化任何联网/崩溃上报能力；拒绝则退出应用；
  *   同意后进入 [MainActivity]，相机/麦克风权限在真正进入相机功能时申请。
  * ★ 展示 800ms 后自动判断：已同意→直接进主界面；未同意→弹合规弹窗。
+ * ★ 插入 USB 摄像头时系统也会拉起本页（manifest 里的 USB_DEVICE_ATTACHED intent-filter）：
+ *   若 App 已在运行，本页直接复用现有主界面并结束，不显示闪屏——否则每插一次设备
+ *   用户都会看到一次启动画面，感知为“App 界面又进了一遍”。
  * ================================================================
  *
  * @author Created by ayf on 2022/3/15
@@ -52,9 +56,21 @@ class SplashActivity : AppCompatActivity() {
 
     /**
      * 页面创建：全屏显示启动图，延迟 800ms 后执行隐私合规判断。
+     *
+     * ★ 若本次由 USB 摄像头插入唤起且 App 已在运行，则跳过启动图直接回主界面：
+     *   系统按 manifest 中的 USB_DEVICE_ATTACHED intent-filter 启动本页，而本页是
+     *   默认的 standard 启动模式，会在 MainActivity 之上再压一个闪屏页；用户看到的就是
+     *   “界面重复进入”。设备的识别与打开完全由运行中实例的 USBMonitor 动态广播完成
+     *   （attach → requestPermission → 授权弹窗 → openDevice），不依赖本次拉起。
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ★ 必须在本页登记生命周期之前判断：此时 Application 的存活计数不包含本页，
+        //   冷启动读到 0（正常走启动流程），App 已在运行读到 1（直接复用现有界面）
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && DemoApplication.hasLiveActivity) {
+            startMainActivity()
+            return
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         setContentView(R.layout.activity_splash)
         // ★ 合规：先确认《隐私政策》是否已同意——未同意时仅展示同意弹窗，

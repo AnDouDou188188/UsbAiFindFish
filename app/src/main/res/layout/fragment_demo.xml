@@ -21,12 +21,13 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
-        <pl.droidsonroids.gif.GifImageView
+        <!-- 加载过渡占位：使用正式应用图标（原 loading 动图已移除） -->
+        <ImageView
             android:id="@+id/uvcLogoIv"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:scaleType="centerInside"
-            android:src="@mipmap/loading"
+            android:src="@mipmap/ic_logo"
             android:background="#66000000"
             android:visibility="visible" />
 
@@ -238,8 +239,8 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="16dp"
         android:layout_marginEnd="16dp"
-        android:layout_marginBottom="20dp"
-        app:layout_constraintBottom_toTopOf="@+id/controlPanelLayout"
+        android:layout_marginBottom="2dp"
+        app:layout_constraintBottom_toTopOf="@+id/zoomInfoLayout"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:isb_max="4"
@@ -257,5 +258,46 @@
         app:isb_track_progress_size="4dp"
         app:isb_track_background_size="4dp"
         app:isb_track_rounded_corners="true" />
+
+    <!-- ★ 变焦信息行（对齐鸿蒙 BottomPanel 变焦区）：置于变焦滑条正下方常驻展示
+         当前变焦倍数气泡（>1x 青色高亮）+ 摄像头名称 + 当前/支持最大分辨率 -->
+    <LinearLayout
+        android:id="@+id/zoomInfoLayout"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="2dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toTopOf="@+id/controlPanelLayout"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <TextView
+            android:id="@+id/zoomValueTv"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_zoom_chip_off"
+            android:paddingStart="9dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="9dp"
+            android:paddingBottom="2dp"
+            android:text="1.0x"
+            android:textColor="@color/white"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/zoomCameraInfoTv"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="#D9FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

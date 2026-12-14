@@ -59,6 +59,17 @@ class PhoneCameraController(
     var detectHeight: Int = DETECT_H
         private set
 
+    // ★ 当前预览分辨率（open 时按设备输出尺寸选定）与设备支持的最大分辨率，
+    //   供底部变焦信息行展示（对齐鸿蒙 cameraInfo）
+    var previewWidth: Int = 0
+        private set
+    var previewHeight: Int = 0
+        private set
+    var maxPreviewWidth: Int = 0
+        private set
+    var maxPreviewHeight: Int = 0
+        private set
+
     // 采样循环
     private var samplingRunnable: Runnable? = null
     private val SAMPLE_INTERVAL_MS = 250L
@@ -133,7 +144,15 @@ class PhoneCameraController(
 
             val chars = mgr.getCameraCharacteristics(camId)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
-            val previewSize = choosePreviewSize(map.getOutputSizes(SurfaceTexture::class.java)!!)
+            val outputSizes = map.getOutputSizes(SurfaceTexture::class.java)!!
+            val previewSize = choosePreviewSize(outputSizes)
+            // ★ 记录当前预览分辨率与支持最大分辨率（变焦信息行展示，对齐鸿蒙）
+            previewWidth = previewSize.width
+            previewHeight = previewSize.height
+            outputSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }?.let {
+                maxPreviewWidth = it.width
+                maxPreviewHeight = it.height
+            }
             // ★ 对齐鸿蒙：变焦上限按设备能力（USB 宏默认 4x，手机读系统范围）
             activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
             maxZoom = (chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 4.0f)

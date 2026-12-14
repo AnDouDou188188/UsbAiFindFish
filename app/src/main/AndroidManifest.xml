@@ -28,9 +28,13 @@
         android:theme="@style/Theme.ClinkCameraDemo"
         android:supportsRtl="true">
         <!-- ★ target 31+ 要求：带 intent-filter 的组件必须显式声明 exported -->
+        <!-- ★ launchMode=singleTop：USB 插入唤起时若闪屏页正好在栈顶则复用同一实例，
+             避免闪屏页反复入栈（界面重复进入）；App 已在运行的情况由
+             SplashActivity.onCreate 直接回主界面处理（见 DemoApplication.hasLiveActivity） -->
         <activity
             android:name="com.ayf.demo.SplashActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/SplashActivityStyle"
             android:screenOrientation="fullSensor">
             <intent-filter>

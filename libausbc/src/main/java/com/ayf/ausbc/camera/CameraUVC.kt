@@ -88,6 +88,37 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
         return previewSizeList
     }
 
+    /**
+     * ★ 打开 UVC 设备（含一次重试）：
+     *   拔出重插/重连时内核释放接口存在延迟，首次 open 可能失败（native 报 err=-99），
+     *   等待 300ms 重试一次；两次均失败则关闭相机并返回 false。
+     */
+    private fun openUvcCamera(): Boolean {
+        for (attempt in 0..1) {
+            try {
+                mUvcCamera = UVCCamera().apply {
+                    open(mCtrlBlock)
+                }
+                return true
+            } catch (t: Throwable) {
+                Logger.e(TAG, "open uvc camera failed, attempt=${attempt + 1}", t)
+                try {
+                    mUvcCamera?.destroy()
+                } catch (_: Throwable) {
+                }
+                mUvcCamera = null
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(300)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            }
+        }
+        closeCamera()
+        return false
+    }
+
     override fun <T> openCameraInternal(cameraView: T) {
         UVCCamera.setAssetManager(ctx.assets)
         if (Utils.isTargetSdkOverP(ctx) && !CameraUtils.hasCameraPermission(ctx)) {
@@ -102,14 +133,17 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
             return
         }
         val request = mCameraRequest!!
+        // ★ 修复 USB 重连：打开前必须销毁旧实例——旧 libusb 句柄未释放时，
+        //   同一设备再次 open 会 claim interface 冲突（native 报 err=-99）
         try {
-            mUvcCamera = UVCCamera().apply {
-                open(mCtrlBlock)
-            }
-        } catch (e: Exception) {
-            closeCamera()
-            postStateEvent(ICameraStateCallBack.State.ERROR, "open camera failed ${e.localizedMessage}")
-            Logger.e(TAG, "open camera failed.", e)
+            mUvcCamera?.destroy()
+        } catch (t: Throwable) {
+            Logger.w(TAG, "destroy previous uvc camera failed", t)
+        }
+        mUvcCamera = null
+        if (!openUvcCamera()) {
+            postStateEvent(ICameraStateCallBack.State.ERROR, "open camera failed")
+            return
         }
 
         var previewSize = getSuitableSize(request.previewWidth, request.previewHeight).apply {
@@ -217,7 +251,21 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
             }
         }.start()
 
-        mUvcCamera?.destroy()
+        // ★ 对齐鸿蒙 UvcCamera::Disconnect 释放顺序：先 Stop()（uvc_stop_streaming 停等时 URB）
+        //   再 destroy（uvc_close → uvc_unref_device → close(fd) → 释放 C++ 对象）。
+        //   设备已拔出时 fd 已死，若不先停流，libuvc 取流线程可能正在回调中对
+        //   已释放的 device_handle 解引用 → SIGSEGV。两步均 try/catch 兜底，
+        //   保证任何一步抛异常都不会阻断后续释放。
+        try {
+            mUvcCamera?.stopPreview()
+        } catch (t: Throwable) {
+            Logger.w(TAG, "stopPreview on close failed (device may be already unplugged)", t)
+        }
+        try {
+            mUvcCamera?.destroy()
+        } catch (t: Throwable) {
+            Logger.w(TAG, "destroy uvc camera failed", t)
+        }
         mUvcCamera = null
         if (Utils.debugCamera) {
             Logger.i(TAG, " stop preview, name = ${device.deviceName}")

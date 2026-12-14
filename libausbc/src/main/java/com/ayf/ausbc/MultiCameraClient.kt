@@ -6,6 +6,7 @@ import android.graphics.SurfaceTexture
 import android.hardware.usb.UsbDevice
 import android.os.*
 import android.view.Surface
+import android.view.View
 import com.ayf.ausbc.callback.*
 import com.ayf.ausbc.camera.bean.CameraRequest
 import com.ayf.ausbc.camera.bean.PreviewSize
@@ -243,7 +244,16 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         UVCCamera.DEBUG = debug
     }
 
-    private fun isMonitorRegistered() = mUsbMonitor?.isRegistered == true
+    /**
+     * 监听器是否已注册到系统广播。
+     *
+     * ★ 供 CameraFragment.registerMultiCamera() 做幂等判断：
+     *   已注册时不得再 new 一个 MultiCameraClient —— 旧实现的旧实例从不 unregister，
+     *   每多一个实例就多一个 USBMonitor 监听同一个 UsbManager，
+     *   一次插入会被放大成 N 次 onAttach → N 次 requestPermission → N 次 openDevice，
+     *   最终多个 UVCCamera 争抢同一台设备的 streaming 接口，表现为「秒开秒关、界面重复进入」。
+     */
+    fun isMonitorRegistered() = mUsbMonitor?.isRegistered == true
 
 
     /**
@@ -271,6 +281,31 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         protected var isPreviewed: Boolean = false
         protected var isNeedGLESRender: Boolean = false
         protected var mCtrlBlock: USBMonitor.UsbControlBlock? = null
+
+        /**
+         * ★ 相机打开代际号：每次 openCamera() / closeCamera() 自增。
+         *
+         * 为什么需要：openCamera() 每次都新建一条 HandlerThread 并把 MSG_START_PREVIEW 投进去。
+         * 旧实现从不回收上一条线程，于是反复插拔/重连时堆出多条存活的 HandlerThread，
+         * 每条都还握着一条已过期的 MSG_START_PREVIEW，分别去 openCameraInternal()
+         * 抢同一台 UVC 设备的 streaming 接口 —— 一条成功出画面，另一条立刻把它关掉，
+         * 日志表现为 start preview 后约 230ms 就 close（秒开秒关），界面反复重建。
+         *
+         * 机制：消息投递时把当时的代际号写进 msg.arg1，处理时与当前代际号比对，
+         * 不一致即视为过期指令直接丢弃，从根上阻断「上一轮打开流程」污染「这一轮」。
+         */
+        protected var mCameraGeneration = 0
+
+        /**
+         * ★ 是否正处于「打开中」状态（已下发 openCamera 但尚未真正出画面）。
+         *
+         * 为什么需要：isPreviewed 要等到 openCameraInternal() 把 UVCCamera.startPreview()
+         * 跑完才置 true，中间隔着最长 2 秒的 surface 尺寸等待（日志里反复出现的
+         * "surface measure size null"）。若重复的 onConnectDev 落在这个空窗期，
+         * 仅靠 isCameraOpened() 拦不住 → 会再开一次 → 抢接口 → 刚出的画面被关掉。
+         */
+        @Volatile
+        protected var isOpening = false
         protected var mPreviewDataCbList = CopyOnWriteArrayList<IPreviewDataCallBack>()
         protected val mMainHandler: Handler by lazy {
             Handler(Looper.getMainLooper())
@@ -294,6 +329,11 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         override fun handleMessage(msg: Message): Boolean {
             when (msg.what) {
                 MSG_START_PREVIEW -> {
+                    // ★ 过期指令丢弃：代际号已被后续 open/close 顶掉，说明这是上一轮遗留的打开请求
+                    if (msg.arg1 != mCameraGeneration) {
+                        Logger.w(TAG, "drop stale start-preview, gen=${msg.arg1} != $mCameraGeneration")
+                        return true
+                    }
                     val previewWidth = mCameraRequest!!.previewWidth
                     val previewHeight = mCameraRequest!!.previewHeight
                     val renderMode = mCameraRequest!!.renderMode
@@ -310,24 +350,46 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                         }
                     }.also { view->
                         isNeedGLESRender = isGLESRender(renderMode == CameraRequest.RenderMode.OPENGL)
-                        if (! isNeedGLESRender && view != null) {
+                        if (!isNeedGLESRender && view != null) {
                             openCameraInternal(view)
+                            isOpening = false
                             return true
                         }
                         // use opengl render
                         // if surface is null, force off screen render whatever mode
                         // and use init preview size（measure size） for render size
-                        val measureSize = try {
-                            mSizeChangedFuture = SettableFuture()
-                            mSizeChangedFuture?.get(2000, TimeUnit.MILLISECONDS)
-                        } catch (e: Exception) {
-                            e.printStackTrace()
-                            null
+                        // ★ 修复「每次打开固定白等 2 秒」：旧实现无条件等待 surface 尺寸回调，
+                        //   但已布局完成的视图不会再触发 onSurfaceTextureSizeChanged →
+                        //   每次打开都超时（日志里恒定的 "surface measure size null"）。
+                        //   视图已有有效尺寸时直接采用，只有尚未布局（宽高为 0）才短暂等待。
+                        val curW = view?.getSurfaceWidth() ?: 0
+                        val curH = view?.getSurfaceHeight() ?: 0
+                        val measureSize = if (curW > 0 && curH > 0) {
+                            Pair(curW, curH)
+                        } else {
+                            try {
+                                mSizeChangedFuture = SettableFuture()
+                                mSizeChangedFuture?.get(1200, TimeUnit.MILLISECONDS)
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                                null
+                            }
                         }
                         Logger.i(TAG, "surface measure size $measureSize")
                         mCameraRequest!!.renderMode = CameraRequest.RenderMode.OPENGL
                         val screenWidth = view?.getSurfaceWidth() ?: previewWidth
                         val screenHeight = view?.getSurfaceHeight() ?: previewHeight
+                        // ★ 兜底守卫（修复「YOLO 能识别但屏幕无画面」）：预览视图已被上层从
+                        //   容器移除（parent == null）时，SurfaceTexture 与显示层已解绑，
+                        //   继续渲染只会得到「取流、识别全部正常，但屏幕永远黑屏」。
+                        //   此时立即以 ERROR 快速失败，由上层重新挂载视图后再打开，
+                        //   而不是无提示地渲染到看不见的地方。
+                        if (view != null && (view as? View)?.parent == null) {
+                            Logger.e(TAG, "preview view detached from container, abort start preview")
+                            isOpening = false
+                            postStateEvent(ICameraStateCallBack.State.ERROR, "preview view detached")
+                            return true
+                        }
                         val surface = view?.getSurface()
                         val previewCb = if (isRawPreviewData) {
                             null
@@ -337,18 +399,30 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                         mRenderManager = RenderManager(ctx, previewWidth, previewHeight, previewCb)
                         mRenderManager?.startRenderScreen(screenWidth, screenHeight, surface, object : RenderManager.CameraSurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture?) {
+                                // ★ 二次过期校验：等待 surface 尺寸可长达 2s，这期间可能已被新的 open/close 顶掉
+                                if (msg.arg1 != mCameraGeneration) {
+                                    Logger.w(TAG, "drop stale surface, gen=${msg.arg1} != $mCameraGeneration")
+                                    return
+                                }
                                 if (surfaceTexture == null) {
                                     closeCamera()
                                     postStateEvent(ICameraStateCallBack.State.ERROR, "create camera surface failed")
                                     return
                                 }
                                 openCameraInternal(surfaceTexture)
+                                isOpening = false
                             }
                         })
                         mRenderManager?.setRotateType(mCameraRequest!!.defaultRotateType)
                     }
                 }
                 MSG_STOP_PREVIEW -> {
+                    // ★ 过期指令丢弃：关闭后又已重新打开，这条旧的 stop 不能再关掉新会话
+                    if (msg.arg1 != mCameraGeneration) {
+                        Logger.w(TAG, "drop stale stop-preview, gen=${msg.arg1} != $mCameraGeneration")
+                        return true
+                    }
+                    isOpening = false
                     try {
                         mSizeChangedFuture?.cancel(true)
                         mSizeChangedFuture = null
@@ -614,14 +688,27 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         fun <T> openCamera(cameraView: T? = null, cameraRequest: CameraRequest? = null) {
             mCameraView = cameraView ?: mCameraView
             mCameraRequest = cameraRequest ?: getDefaultCameraRequest()
-            HandlerThread("camera-${System.currentTimeMillis()}").apply {
+            // ★ 先收掉上一轮 HandlerThread：旧实现每次 openCamera 都新建线程且从不回收，
+            //   反复插拔/重连会累积多条存活线程，各自执行排队中的 MSG_START_PREVIEW
+            //   去抢同一台 UVC 设备的 streaming 接口（秒开秒关的直接成因）。
+            //   这里置空引用并 quitSafely，配合代际号让旧线程上的残留消息全部失效。
+            val previousThread = mCameraThread
+            mCameraThread = null
+            mCameraHandler = null
+            try {
+                previousThread?.quitSafely()
+            } catch (_: Throwable) {
+            }
+            val generation = ++mCameraGeneration
+            isOpening = true
+            HandlerThread("camera-$generation").apply {
                 start()
             }.let { thread ->
                 this.mCameraThread = thread
                 thread
             }.also {
                 mCameraHandler = Handler(it.looper, this)
-                mCameraHandler?.obtainMessage(MSG_START_PREVIEW)?.sendToTarget()
+                mCameraHandler?.obtainMessage(MSG_START_PREVIEW, generation, 0)?.sendToTarget()
             }
         }
 
@@ -629,11 +716,22 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
          * Close camera
          */
         fun closeCamera() {
-            mCameraHandler?.obtainMessage(MSG_STOP_PREVIEW)?.sendToTarget()
+            // ★ 先自增代际号：让所有已排队但尚未执行的 START/STOP 消息立即过期
+            val generation = ++mCameraGeneration
+            mCameraHandler?.obtainMessage(MSG_STOP_PREVIEW, generation, 0)?.sendToTarget()
             mCameraThread?.quitSafely()
             mCameraThread = null
             mCameraHandler = null
         }
+
+        /**
+         * 是否正在打开中（已请求打开但尚未出画面）。
+         *
+         * 与 [isCameraOpened] 配合使用：isCameraOpened 覆盖「已出画面」期，
+         * 本方法覆盖「等待 surface / 正在 uvc_open」的中间期，
+         * 两者合起来才是完整的「相机忙」语义，用于抑制重复的 onConnectDev。
+         */
+        fun isCameraOpening() = isOpening
 
         /**
          * check if camera opened

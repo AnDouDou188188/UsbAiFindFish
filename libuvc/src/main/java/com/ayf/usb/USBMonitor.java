@@ -72,6 +72,14 @@ public final class USBMonitor {
 	private final ConcurrentHashMap<UsbDevice, UsbControlBlock> mCtrlBlocks = new ConcurrentHashMap<UsbDevice, UsbControlBlock>();
 	private final SparseArray<WeakReference<UsbDevice>> mHasPermissions = new SparseArray<WeakReference<UsbDevice>>();
 
+	/**
+	 * openDevice 失败后「强制补授权」的计数表（key=deviceName）。
+	 * 系统持久授权存在但 usbfs 节点权限失效时，需要重新走一次授权流程刷新节点；
+	 * 但设备确实不存在时必须限次，否则会造成 requestPermission→processConnect→失败 的无限循环。
+	 */
+	private final ConcurrentHashMap<String, Integer> mReauthCounts = new ConcurrentHashMap<String, Integer>();
+	private static final int MAX_REAUTH_COUNT = 2;
+
 	private final WeakReference<Context> mWeakContext;
 	private final UsbManager mUsbManager;
 	private final OnDeviceConnectListener mOnDeviceConnectListener;
@@ -379,6 +387,47 @@ public final class USBMonitor {
 	}
 
 	/**
+	 * 从系统实时设备列表中，取出与指定设备对应的「当前」UsbDevice 实例。
+	 *
+	 * ★ 拔插重连的关键修复点：UsbDevice 只是某一次枚举的快照，其 deviceName
+	 *   （/dev/bus/usb/<busnum>/<devnum>）在内核重新枚举后立即失效；而系统对
+	 *   (vid,pid,serial) 的持久授权会被缓存，hasPermission 仍返回 true。
+	 *   此时直接拿旧对象调 openDevice() 只会返回 null（节点已不存在）。
+	 *
+	 * 匹配策略：优先 deviceName 完全一致（同一内核节点）；其次 vid/pid 一致
+	 * （拔插后 busnum/devnum 通常会变化，但物理设备不变）。
+	 *
+	 * @param manager UsbManager
+	 * @param device  待刷新的设备快照
+	 * @return 实时列表中的新实例；找不到（设备已拔出）返回 null
+	 */
+	private static UsbDevice findLiveDevice(final UsbManager manager, final UsbDevice device) {
+		if (manager == null || device == null) return null;
+		final HashMap<String, UsbDevice> list;
+		try {
+			list = manager.getDeviceList();
+		} catch (final Exception e) {
+			return null;
+		}
+		if (list == null || list.isEmpty()) return null;
+		final String name = device.getDeviceName();
+		// ① 同一内核节点：deviceName 完全一致
+		if (!TextUtils.isEmpty(name)) {
+			for (final UsbDevice d : list.values()) {
+				if (name.equals(d.getDeviceName())) return d;
+			}
+		}
+		// ② 同一物理设备：vid/pid 一致（拔插后 busnum/devnum 已变化）
+		for (final UsbDevice d : list.values()) {
+			if ((d.getVendorId() == device.getVendorId())
+					&& (d.getProductId() == device.getProductId())) {
+				return d;
+			}
+		}
+		return null;
+	}
+
+	/**
 	 * output device list to XLogWrapperCat
 	 */
 	public final void dumpDevices() {
@@ -572,11 +621,22 @@ public final class USBMonitor {
 				}
 				m = mHasPermissions.size();
 			}
-			if ((n > mDeviceCounts) || (m > hasPermissionCounts)) {
-				mDeviceCounts = n;
+			// ★ 修复拔插丢广播后 onAttach 永不触发：旧实现只在条件成立的分支里更新
+			//   mDeviceCounts。若拔出广播丢失导致 mDeviceCounts 残留旧值，重插后设备数
+			//   与旧值相同（且权限数未增加）时条件永不成立。现在每轮都同步设备数，
+			//   用 shouldAttach 单独决定本轮是否回放 onAttach。
+			final boolean shouldAttach = (n > mDeviceCounts) || (m > hasPermissionCounts);
+			mDeviceCounts = n;
+			if (shouldAttach) {
 				if (mOnDeviceConnectListener != null) {
 					for (int i = 0; i < n; i++) {
 						final UsbDevice device = devices.get(i);
+						// ★ 修复 USB 重复连接：已建立连接的设备不再回放 attach 事件，
+						//   避免轮询/权限变化对其重复 requestPermission → processConnect → 二次 open
+						//   （同一设备二次 UVCCamera.open 会抢占 streaming 接口，native 报 err=-99）
+						if (mCtrlBlocks.containsKey(device)) {
+							continue;
+						}
 						mAsyncHandler.post(new Runnable() {
 							@Override
 							public void run() {
@@ -612,9 +672,38 @@ public final class USBMonitor {
 			if (mOnDeviceConnectListener != null) {
 				if (ctrlBlock.getConnection() == null) {
 					XLogWrapper.e(TAG, "processConnect: Open device failed");
+					// ★ 修复：打开失败时移除无效连接，避免后续轮询/重试把它当作“已连接”而永久跳过
+					mCtrlBlocks.remove(device);
+					ctrlBlock.close();
+					// ★ 修复“插上不弹授权但一直打不开”：hasPermission=true 却 openDevice()=null，
+					//   通常是系统持久授权与 usbfs 节点实际权限不一致（锁屏/息屏时插入、异常拔出后
+					//   内核重建节点、上一次连接未彻底释放等）。此时主动再走一次系统授权流程：
+					//   UsbService 会重新 grantDevicePermission（对 /dev/bus/usb/xxx/yyy 重新 chmod）
+					//   并回调授权广播，广播回来后 processConnect 会用刷新后的节点再试一次。
+					//   限次 MAX_REAUTH_COUNT，设备确实不在时不会变成无限循环死磕。
+					final String key = String.valueOf(device.getDeviceName());
+					final Integer countObj = mReauthCounts.get(key);
+					final int count = countObj != null ? countObj : 0;
+					boolean reauth = false;
+					final UsbDevice live = findLiveDevice(mUsbManager, device);
+					if ((count < MAX_REAUTH_COUNT) && (live != null) && (mPermissionIntent != null)) {
+						try {
+							XLogWrapper.w(TAG, "processConnect: re-request permission to refresh usbfs node, retry=" + (count + 1));
+							mUsbManager.requestPermission(live, mPermissionIntent);
+							mReauthCounts.put(key, count + 1);
+							reauth = true;
+						} catch (final Exception e) {
+							XLogWrapper.w(TAG, "processConnect: re-request permission failed", e);
+						}
+					}
+					if (!reauth) {
+						mReauthCounts.remove(key);
+					}
 					mOnDeviceConnectListener.onCancel(device);
 					return;
 				}
+				// 打开成功：清除补授权计数，下次拔插重新获得补授权机会
+				mReauthCounts.remove(String.valueOf(device.getDeviceName()));
 				mOnDeviceConnectListener.onConnect(device, ctrlBlock, createNew);
 			}
 		});
@@ -636,6 +725,8 @@ public final class USBMonitor {
 
 	private void processAttach(final UsbDevice device) {
 		if (destroyed) return;
+		// ★ 修复：部分机型会重复投递 ATTACHED 广播，已连接设备直接忽略
+		if ((device != null) && mCtrlBlocks.containsKey(device)) return;
 		if (DEBUG) XLogWrapper.v(TAG, "processAttach:");
 		if (mOnDeviceConnectListener != null) {
 			mAsyncHandler.post(new Runnable() {
@@ -1021,19 +1112,38 @@ public final class USBMonitor {
 		private UsbControlBlock(final USBMonitor monitor, final UsbDevice device) {
 			if (DEBUG) XLogWrapper.i(TAG, "UsbControlBlock:constructor");
 			mWeakMonitor = new WeakReference<USBMonitor>(monitor);
-			mWeakDevice = new WeakReference<UsbDevice>(device);
-			mConnection = monitor.mUsbManager.openDevice(device);
-			if (mConnection == null) {
-				XLogWrapper.w(TAG, "openDevice failed in UsbControlBlock11, wait and try again");
+			// ★ 拔插修复：先把传入的设备快照刷新成系统实时枚举的实例。
+			//   拔插后内核会重新分配 busnum/devnum，旧对象的 deviceName 已失效，
+			//   openDevice() 只会返回 null；而持久授权被系统缓存，hasPermission 仍为 true，
+			//   表现为"插上不弹授权、但一直打不开"。
+			UsbDevice target = device;
+			final UsbDevice live = findLiveDevice(monitor.mUsbManager, device);
+			if ((live != null) && !live.getDeviceName().equals(device.getDeviceName())) {
+				XLogWrapper.i(TAG, "UsbControlBlock: refresh stale device "
+						+ device.getDeviceName() + " -> " + live.getDeviceName());
+				target = live;
+			}
+			mWeakDevice = new WeakReference<UsbDevice>(target);
+			mConnection = monitor.mUsbManager.openDevice(target);
+			// ★ 拔插/切源后内核仍在释放上一会话的 streaming 接口时，openDevice 会短暂返回 null。
+			//   旧实现只重试 1 次（500ms），设备重枚举稍慢时仍会失败，
+			//   日志表现为「add attach 广播 → openDevice failed → could not connect
+			//   → Open device failed，必须重新插拔才能用」。
+			//   这里最多重试 3 次（累计约 1.6 秒），每次重试前都刷新成系统实时枚举的实例；
+			//   拔插瞬间系统枚举表可能刚更新完毕，旧对象已失效。
+			for (int attempt = 1; mConnection == null && attempt <= 3; attempt++) {
+				XLogWrapper.w(TAG, "openDevice failed in UsbControlBlock11, retry " + attempt + "/3");
 				try {
-					Thread.sleep(500);
+					Thread.sleep(400);
 				} catch (InterruptedException e) {
 					e.printStackTrace();
 				}
-				mConnection = monitor.mUsbManager.openDevice(device);
+				final UsbDevice liveRetry = findLiveDevice(monitor.mUsbManager, target);
+				if (liveRetry != null) target = liveRetry;
+				mConnection = monitor.mUsbManager.openDevice(target);
 			}
-			mInfo = updateDeviceInfo(monitor.mUsbManager, device, null);
-			final String name = device.getDeviceName();
+			mInfo = updateDeviceInfo(monitor.mUsbManager, target, null);
+			final String name = target.getDeviceName();
 			final String[] v = !TextUtils.isEmpty(name) ? name.split("/") : null;
 			int busnum = 0;
 			int devnum = 0;

@@ -49,29 +49,26 @@ object CameraUtils {
     /**
      * check is usb camera
      *
+     * ★ 修复：deviceClass=0（接口层定义类）的 IAD 复合设备也按“是否含 VIDEO 接口”判断，
+     *   覆盖部分探鱼器；USB 网卡（CDC class=2）等非视频复合设备不再被误判。
+     *
      * @param device see [UsbDevice]
      * @return true usb camera
      */
     fun isUsbCamera(device: UsbDevice?): Boolean {
-        return when (device?.deviceClass) {
-            UsbConstants.USB_CLASS_VIDEO -> {
-                true
-            }
-            UsbConstants.USB_CLASS_MISC -> {
-                var isVideo = false
-                for (i in 0 until device.interfaceCount) {
-                    val cls = device.getInterface(i).interfaceClass
-                    if (cls == UsbConstants.USB_CLASS_VIDEO) {
-                        isVideo = true
-                        break
-                    }
+        device ?: return false
+        if (device.deviceClass == UsbConstants.USB_CLASS_VIDEO) {
+            return true
+        }
+        // ★ MISC(IAD) 与 deviceClass=0 的复合设备：接口中含 VIDEO 类才算摄像头
+        if (device.deviceClass == UsbConstants.USB_CLASS_MISC || device.deviceClass == 0) {
+            for (i in 0 until device.interfaceCount) {
+                if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_VIDEO) {
+                    return true
                 }
-                isVideo
-            }
-            else -> {
-                false
             }
         }
+        return false
     }
 
     /**
