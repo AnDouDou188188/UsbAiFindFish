@@ -9,7 +9,6 @@
 
 #include <opencv2/core/core.hpp>
 #include <opencv2/imgproc/imgproc.hpp>
-#include <opencv2/imgcodecs.hpp>
 #include <android/log.h>
 #include <android/asset_manager.h>
 #include <vector>
@@ -20,9 +19,6 @@
 #define LOG_TAG "Yolo"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
-
-// ★ 想换测试图，改这里（必须放在 assets 根目录下）
-static const char* g_test_asset_name = "1.jpeg";
 
 static inline float intersection_area(const Object &a, const Object &b) {
     cv::Rect_<float> inter = a.rect & b.rect;
@@ -132,54 +128,6 @@ static void parse_yolo_detections(
     objects = detections;
 }
 
-// ============================================================
-// 用 assets 里的图片测试模型（调试用）
-// ============================================================
-static void yolo_test_asset_image_impl(Yolo* yolo_inst, AAssetManager* mgr,
-                                       const char* asset_name) {
-    if (!yolo_inst || !mgr || !asset_name) {
-        LOGE("test_asset: bad args");
-        return;
-    }
-    LOGI("========== test_asset BEGIN: %s ==========", asset_name);
-
-    AAsset* asset = AAssetManager_open(mgr, asset_name, AASSET_MODE_BUFFER);
-    if (!asset) {
-        LOGE("test_asset: AAssetManager_open FAILED: %s", asset_name);
-        return;
-    }
-    off_t len = AAsset_getLength(asset);
-    std::vector<unsigned char> buf((size_t) len);
-    AAsset_read(asset, buf.data(), (size_t) len);
-    AAsset_close(asset);
-    LOGI("test_asset: read %ld bytes", (long) len);
-
-    cv::Mat bgr = cv::imdecode(buf, cv::IMREAD_COLOR);
-    if (bgr.empty()) {
-        LOGE("test_asset: cv::imdecode FAILED");
-        return;
-    }
-    LOGI("test_asset: decoded %dx%d", bgr.cols, bgr.rows);
-
-    cv::Mat rgb;
-    cv::cvtColor(bgr, rgb, cv::COLOR_BGR2RGB);
-
-    const float thresholds[3] = {0.05f, 0.20f, 0.50f};
-    for (int t = 0; t < 3; t++) {
-        float thr = thresholds[t];
-        std::vector<Object> objs;
-        int ret = yolo_inst->detect(rgb, objs, thr, 0.5f);
-        LOGI("test_asset: thr=%.2f  ret=%d  n=%zu", thr, ret, objs.size());
-        for (size_t i = 0; i < objs.size() && i < 10; i++) {
-            LOGI("test_asset:   [%zu] cls=%d prob=%.4f rect=[%.1f,%.1f %.1fx%.1f]",
-                 i, objs[i].label, objs[i].prob,
-                 objs[i].rect.x, objs[i].rect.y,
-                 objs[i].rect.width, objs[i].rect.height);
-        }
-    }
-    LOGI("========== test_asset END ==========");
-}
-
 
 Yolo::Yolo() {
     blob_pool_allocator.set_size_compare_ratio(0.f);
@@ -237,19 +185,6 @@ int Yolo::load(AAssetManager *mgr, const char *modeltype, int _target_size,
     norm_vals[1] = _norm_vals[1];
     norm_vals[2] = _norm_vals[2];
 
-    // ★★★ 自动测试
-    /*
-    {
-        AAsset* chk = AAssetManager_open(mgr, g_test_asset_name, AASSET_MODE_BUFFER);
-        if (chk) {
-            AAsset_close(chk);
-            LOGI("load: found %s, running auto test", g_test_asset_name);
-            yolo_test_asset_image_impl(this, mgr, g_test_asset_name);
-        } else {
-            LOGI("load: no %s, skip auto test", g_test_asset_name);
-        }
-    }
-  */
     LOGI("load: success, model=%s", modeltype);
     return 0;
 }
