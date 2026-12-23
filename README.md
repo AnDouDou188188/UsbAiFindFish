@@ -62,22 +62,20 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 
 ---
 
-## 运行截图 / Screenshots
+## 运行截图与演示视频 / Screenshots & Demo Video
 
-> 以下为 Android 真机（Samsung Galaxy）界面实拍截图（1080×2640 竖屏，新版暗色 UI），已包含 USB 探鱼摄像头实拍画面与识别/自动录像效果。
-> Real-device UI screenshots below (Samsung Galaxy, 1080×2640, new dark UI), including USB fish-finder captures, AI detection and auto alarm recording.
+> 以下为 **Android 真机 + USB 水下探鱼摄像头** 实拍，已按应用市场规范裁切为 **450×800（9:16）** 并去除系统状态栏与底部导航栏；HUD 显示的当前模型为 **fishn（27 类）**。介绍视频为 **1080×1920（9:16，63 秒）**。
+> Real-device captures with a USB underwater fish-finder camera, cropped to **450×800 (9:16)** with the system status bar and navigation bar removed; the HUD shows the **fishn (27 classes)** model. The intro video is **1080×1920 (9:16, 63 s)**.
 
-| 主界面：USB 探鱼实拍 + 鲤鱼识别 + 变焦信息行 / USB fish-finder main screen | USB 水下识别（翘嘴）/ USB underwater detection |
+| USB 探鱼主界面 / USB main screen | 画面调节 · 色彩 / Picture · color | 画面调节 · 镜头（曲面纠正）/ Picture · lens |
+|---|---|---|
+| ![USB main screen](docs/store/screenshots/01_main_usb_detect.jpg) | ![Picture color](docs/store/screenshots/02_picture_color.jpg) | ![Picture lens](docs/store/screenshots/03_picture_lens.jpg) |
+
+| 识别设置（fishn_640 · 27 类）/ Detection settings | 运动检测 / Motion detection |
 |---|---|
-| ![USB fish-finder main screen](docs/screenshots/Screenshot_20261215_010741_AI.jpg) | ![USB underwater detection](docs/screenshots/Screenshot_20261215_001747_AI.jpg) |
+| ![Detection settings](docs/store/screenshots/04_detect_settings.jpg) | ![Motion detection](docs/store/screenshots/05_motion_detect.jpg) |
 
-| 识别到目标自动录像 / Auto alarm recording | 识别设置 / Detection settings |
-|---|---|
-| ![Auto alarm recording](docs/screenshots/Screenshot_20261215_002038_AI.jpg) | ![Detection settings](docs/screenshots/Screenshot_20261215_010757_AI.jpg) |
-
-| 画面调节 / Picture settings | 自动记录时长 / Auto-record duration |
-|---|---|
-| ![Picture settings](docs/screenshots/Screenshot_20261215_010809_AI.jpg) | ![Auto-record duration](docs/screenshots/Screenshot_20261215_010830_AI.jpg) |
+**演示视频 / Demo video**：[docs/store/video/ai_fish_finder_intro_1080x1920.mp4](docs/store/video/ai_fish_finder_intro_1080x1920.mp4) —— 1080×1920（9:16），63 秒，USB 摄像头接入 → 实时画面 → 识别设置 / 画面调节 → 运动检测与自动录像，全流程真机实录 / 1080×1920 (9:16), 63 s full on-device walkthrough: USB camera → live view → detection & picture settings → motion detection and auto recording.
 
 ---
 
