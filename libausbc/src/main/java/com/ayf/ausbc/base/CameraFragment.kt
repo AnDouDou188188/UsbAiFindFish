@@ -18,6 +18,7 @@ package com.ayf.ausbc.base
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -31,6 +32,7 @@ import com.ayf.ausbc.camera.bean.CameraRequest
 import com.ayf.ausbc.callback.*
 import com.ayf.ausbc.camera.CameraUVC
 import com.ayf.ausbc.render.env.RotateType
+import com.ayf.ausbc.utils.CameraUtils
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.SettableFuture
 import com.ayf.ausbc.widget.IAspectRatio
@@ -128,7 +130,14 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
         mCameraClient = MultiCameraClient(requireContext(), object : IDeviceConnectCallBack {
             override fun onAttachDev(device: UsbDevice?) {
                 device ?: return
+                // ★ OTG 网卡等非摄像头设备的兜底过滤：MultiCameraClient 已过滤，这里再防御一层，
+                //   防止其他调用路径把非摄像头设备带进授权/打开流程
+                if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
+                    Logger.i(TAG, "onAttachDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    return
+                }
                 context?.let {
+                    onUsbProgress(USB_STAGE_FOUND, "检测到 USB 摄像头")
                     // ★ 修复拔插死锁（根因）：旧实现只要「vid+pid 相同」就把 attach 当作重复事件忽略。
                     //   拔插后系统会重新枚举设备：deviceId / deviceName（busnum,devnum）都会变，
                     //   若拔出广播丢失、旧 CameraUVC 残留在 mCameraMap 里，新设备将被永久忽略，
@@ -142,10 +151,8 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                                 it.device.deviceName == device.deviceName
                         }
                     if (sameNode) {
-                        // ★ 修复「授权后不回连」：旧实现同节点无条件 return。当 ACTION_USB_PERMISSION
-                        //   广播丢失、USBMonitor 轮询发现「权限数增加」回放 onAttach 时会被这里挡住 →
-                        //   不再 requestPermission/open，只能拔插。现在仅当相机忙（已打开/正在打开）
-                        //   才忽略重复回放，否则继续走下面的授权/打开流程自愈（guard window 仍防抖）。
+                        val inGuard = mRequestPermission.get() && device.deviceName == mLastAttachName &&
+                            SystemClock.elapsedRealtime() - mLastAttachAt < ATTACH_REPLAY_GUARD_MS
                         val current = try {
                             if (mCurrentCamera?.isDone == true && mCurrentCamera?.isCancelled == false) {
                                 mCurrentCamera?.get()
@@ -155,10 +162,39 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                         }
                         val busy = current != null && (current.isCameraOpened() || current.isCameraOpening())
                         if (busy) {
-                            Logger.i(TAG, "ignore duplicate attach (camera busy): ${device.deviceName} (${device.productId}/${device.vendorId})")
-                            return
+                            if (inGuard) {
+                                // 防抖窗口内的重复回放：忽略
+                                Logger.i(TAG, "ignore duplicate attach (camera busy, guard): ${device.deviceName} (${device.productId}/${device.vendorId})")
+                                return
+                            }
+                            // ★ 同一节点、相机忙、但已超出防抖窗口：极可能是拔出广播丢失后
+                            //   重插复用了相同的 deviceName，旧会话已失效却仍占用 map(busy)，
+                            //   旧实现会永久忽略 → 永远不打不开。现在彻底拆掉陈旧会话重建。
+                            Logger.i(TAG, "same-node busy outside guard, rebuild stale session: ${device.deviceName}")
+                            val outdated = mCameraMap.filterValues {
+                                it.device.vendorId == device.vendorId && it.device.productId == device.productId
+                            }
+                            outdated.forEach { (key, cam) ->
+                                Logger.i(TAG, "drop stale camera: key=$key -> new node ${device.deviceName}")
+                                try {
+                                    cam.closeCamera()
+                                } catch (t: Throwable) {
+                                    Logger.w(TAG, "close stale camera failed", t)
+                                }
+                                cam.setUsbControlBlock(null)
+                                mCameraMap.remove(key)
+                            }
+                            try {
+                                mCurrentCamera?.cancel(true)
+                            } catch (_: Throwable) {
+                            }
+                            mCurrentCamera = null
+                            generateCamera(it, device).apply {
+                                mCameraMap[device.deviceId] = this
+                            }
+                        } else {
+                            Logger.i(TAG, "same-node attach replay, re-run permission flow: ${device.deviceName}")
                         }
-                        Logger.i(TAG, "same-node attach replay, re-run permission flow: ${device.deviceName}")
                     } else {
                         // 清理同一物理设备的陈旧条目（节点已变化 = 已重新枚举）
                         val outdated = mCameraMap.filterValues {
@@ -202,6 +238,12 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
 
             override fun onDetachDec(device: UsbDevice?) {
                 device ?: return
+                // ★ 非摄像头设备（如 OTG 网卡）拔出不得影响当前摄像头会话
+                if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
+                    Logger.i(TAG, "onDetachDec ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    return
+                }
+                onUsbProgress(USB_STAGE_FAILED, "USB 摄像头已断开")
                 // ★ 对齐鸿蒙 UvcCamera::Disconnect 释放链（Stop→uvc_close→uvc_unref_device→
                 //   uvc_exit→close(fd)）：拔出时必须真正 closeCamera() 触发 UVCCamera.destroy()，
                 //   否则 native libuvc 等时取流线程仍持有已死 fd 继续提交 URB →
@@ -243,10 +285,21 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
             override fun onConnectDev(device: UsbDevice?, ctrlBlock: USBMonitor.UsbControlBlock?) {
                 device ?: return
                 ctrlBlock ?: return
-                context ?: return
-                mCameraMap[device.deviceId]?.apply {
-                    setUsbControlBlock(ctrlBlock)
-                }?.also { camera ->
+                // ★ 非摄像头设备（如 OTG 网卡）不得进入相机打开流程
+                if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
+                    Logger.i(TAG, "onConnectDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    return
+                }
+                val ctx = context ?: return
+                onUsbProgress(USB_STAGE_CONNECT, "USB 授权通过，正在打开设备")
+                // ★ 修复授权成功但无动作：旧实现只查 mCameraMap[device.deviceId]，缺失时静默丢弃
+                //   （onAttach 被防抖拦截未建相机、或 detach 误清等）。现在缺失时兜底创建相机，
+                //   保证「授权通过」一定能进入打开流程。
+                val targetCamera = mCameraMap[device.deviceId] ?: generateCamera(ctx, device).also {
+                    Logger.i(TAG, "onConnectDev: camera missing in map, create fallback for ${device.deviceName}")
+                    mCameraMap[device.deviceId] = it
+                }
+                targetCamera.also { camera ->
                     // ★ 修复 USB 重连：同一相机实例已打开或正在打开时忽略重复 connect，
                     //   否则会 cancel 后重新 openCamera → 二次 UVCCamera.open 抢接口失败,
                     //   表现为刚出画面就被关掉。isCameraOpened() 只覆盖「已出画面」，
@@ -261,6 +314,9 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                         Logger.i(TAG, "ignore duplicate connect, camera busy: ${device.deviceName} opened=${camera.isCameraOpened()} opening=${camera.isCameraOpening()}")
                         return@also
                     }
+                    // ★ 只有真正要打开时才绑定控制块：旧实现在“忙”判断之前就覆盖 ctrlBlock，
+                    //   重复 connect 会把正在打开会话的 ctrlBlock 换掉
+                    camera.setUsbControlBlock(ctrlBlock)
                     try {
                         mCurrentCamera?.cancel(true)
                         mCurrentCamera = null
@@ -269,12 +325,19 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                     }
                     mCurrentCamera = SettableFuture()
                     mCurrentCamera?.set(camera)
+                    ensureCameraViewAttached()
                     openCamera(mCameraView)
                     Logger.i(TAG, "camera connection. pid: ${device.productId}, vid: ${device.vendorId}")
                 }
             }
 
             override fun onDisConnectDec(device: UsbDevice?, ctrlBlock: USBMonitor.UsbControlBlock?) {
+                // ★ 非摄像头设备（如 OTG 网卡）断连不得关闭当前摄像头或误报断开
+                if (device != null && !CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
+                    Logger.i(TAG, "onDisConnectDec ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    return
+                }
+                onUsbProgress(USB_STAGE_FAILED, "USB 连接已断开")
                 closeCamera()
                 // ★ 权限被撤销/连接断开同样要从 map 移除并清 ctrlBlock：
                 //   否则残留的 CameraUVC 持有失效句柄，下次 onConnectDev 命中
@@ -288,6 +351,12 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
             }
 
             override fun onCancelDev(device: UsbDevice?) {
+                // ★ 非摄像头设备（如 OTG 网卡）取消授权不得误报 USB 授权失败
+                if (device != null && !CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
+                    Logger.i(TAG, "onCancelDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    return
+                }
+                onUsbProgress(USB_STAGE_FAILED, "USB 授权被拒绝或已取消")
                 mRequestPermission.set(false)
                 try {
                     mCurrentCamera?.cancel(true)
@@ -427,9 +496,32 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
      * @param device see [UsbDevice]
      */
     protected fun requestPermission(device: UsbDevice?) {
+        // ★ 已授权直接进入「打开设备」阶段：旧实现无条件先报「正在请求授权」，
+        //   对系统已记住授权的设备（冷启动常见）会在 HUD 上误导性闪现 [2/4]
+        val hasPermission = try {
+            device != null && (context?.getSystemService(Context.USB_SERVICE) as? UsbManager)
+                ?.hasPermission(device) == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (hasPermission) {
+            onUsbProgress(USB_STAGE_CONNECT, "USB 已授权，正在打开设备")
+        } else {
+            onUsbProgress(USB_STAGE_REQUEST, "正在请求 USB 授权")
+        }
         mRequestPermission.set(true)
         mCameraClient?.requestPermission(device)
     }
+
+    /**
+     * ★ USB 接入进度回调（供上层展示分阶段 loading 提示）。
+     *   运行在调用方线程（USBMonitor 工作线程/主线程），上层应自行 post 到主线程。
+     *
+     * @param stage [USB_STAGE_FOUND] / [USB_STAGE_REQUEST] / [USB_STAGE_CONNECT] /
+     *              [USB_STAGE_OPENING] / [USB_STAGE_FAILED]
+     * @param msg   阶段描述
+     */
+    protected open fun onUsbProgress(stage: Int, msg: String) {}
 
     /**
      * Generate camera
@@ -471,7 +563,16 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
             Logger.i(TAG, "switchCamera ignored, camera is opening: ${usbDevice.deviceName}")
             return
         }
-        getCurrentCamera()?.closeCamera()
+        val current = getCurrentCamera()
+        // ★ 首次打开/无已打开会话：没有相机需要内核释放接口，立即申请权限即可。
+        //   旧实现无论是否有会话都固定 postDelayed 500ms，冷启动首次连接被白白拖延半秒。
+        if (current == null || !current.isCameraOpened()) {
+            mSwitchHandler.removeCallbacksAndMessages(null)
+            if (!isAdded || isDetached) return
+            requestPermission(usbDevice)
+            return
+        }
+        current.closeCamera()
         // ★ 旧实现在主线程 Thread.sleep(500) 等内核释放接口：切换摄像头时直接卡 UI，
         //   连续切换还会叠加多次 sleep → ANR。改为 postDelayed 异步等待，
         //   延时量不变（500ms 足够内核 release interface），主线程零阻塞。
@@ -1019,6 +1120,7 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
         }.apply {
             getCurrentCamera()?.openCamera(this, getCameraRequest())
             getCurrentCamera()?.setCameraStateCallBack(this@CameraFragment)
+            onUsbProgress(USB_STAGE_OPENING, "正在等待画面输出")
         }
     }
 
@@ -1108,5 +1210,13 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
         private const val TAG = "CameraFragment"
         /** ★ 切换摄像头时等待内核 release interface 的延时（原主线程 sleep 时长） */
         private const val SWITCH_CAMERA_DELAY_MS = 500L
+
+        /** ★ USB 接入进度阶段（onUsbProgress 回调） */
+        const val USB_STAGE_IDLE = 0
+        const val USB_STAGE_FOUND = 1      // 检测到设备，准备请求授权
+        const val USB_STAGE_REQUEST = 2    // 正在请求系统授权
+        const val USB_STAGE_CONNECT = 3    // 授权通过，正在打开设备
+        const val USB_STAGE_OPENING = 4    // 已打开设备，等待首帧画面
+        const val USB_STAGE_FAILED = -1    // 失败/取消/断开（附原因）
     }
 }

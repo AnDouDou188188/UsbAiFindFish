@@ -50,6 +50,7 @@ import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -207,7 +208,12 @@ public final class USBMonitor {
 			}
 			// start connection check
 			mDeviceCounts = 0;
-			mAsyncHandler.postDelayed(mDeviceCheckRunnable, 1000);
+			synchronized (mLastDeviceNames) {
+				mLastDeviceNames.clear();
+			}
+			// ★ 冷启动立即回放已插入设备的 attach：旧实现延迟 1000ms 首次检查，
+			//   导致 App 启动后约 1 秒才收到 attach →「正在连接 USB 摄像头」推进缓慢
+			mAsyncHandler.post(mDeviceCheckRunnable);
 		}
 	}
 
@@ -218,6 +224,9 @@ public final class USBMonitor {
 	public synchronized void unregister() throws IllegalStateException {
 		// 接続チェック用Runnableを削除
 		mDeviceCounts = 0;
+		synchronized (mLastDeviceNames) {
+			mLastDeviceNames.clear();
+		}
 		if (!destroyed) {
 			mAsyncHandler.removeCallbacks(mDeviceCheckRunnable);
 		}
@@ -540,9 +549,137 @@ public final class USBMonitor {
 	 * @return
 	 * @throws SecurityException パーミッションがなければSecurityExceptionを投げる
 	 */
+	/**
+	 * ★ 查找设备对应的已有控制块。
+	 *   mCtrlBlocks 的 key 是传入时的设备快照，而 UsbControlBlock 内部会刷新成系统实时
+	 *   枚举的实例（拔插后 deviceName 会变），两者可能不是同一个对象；这里除直接 get 外
+	 *   再按 deviceName 回退匹配（key 或块内目标设备任意一边匹配即可）。
+	 */
+	private UsbControlBlock findCtrlBlock(final UsbDevice device) {
+		if (device == null) return null;
+		final UsbControlBlock direct = mCtrlBlocks.get(device);
+		if (direct != null) return direct;
+		final String name = device.getDeviceName();
+		if (!TextUtils.isEmpty(name)) {
+			for (final java.util.Map.Entry<UsbDevice, UsbControlBlock> e : mCtrlBlocks.entrySet()) {
+				final UsbDevice key = e.getKey();
+				final UsbControlBlock b = e.getValue();
+				if ((key != null && name.equals(key.getDeviceName()))
+						|| (b != null && name.equals(b.getDeviceName()))) {
+					return b;
+				}
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * ★ 按值移除控制块（修复 key 不匹配导致的陈旧块泄漏）。
+	 */
+	private synchronized void removeCtrlBlockValue(final UsbControlBlock block) {
+		if (block == null) return;
+		final java.util.Iterator<java.util.Map.Entry<UsbDevice, UsbControlBlock>> it =
+				mCtrlBlocks.entrySet().iterator();
+		while (it.hasNext()) {
+			final java.util.Map.Entry<UsbDevice, UsbControlBlock> e = it.next();
+			if (e.getValue() == block) {
+				it.remove();
+			}
+		}
+	}
+
+	/**
+	 * ★ 移除并关闭某设备对应的全部控制块（键/值双匹配）。
+	 */
+	private void removeCtrlBlocksForDevice(final UsbDevice device) {
+		if (device == null) return;
+		final List<UsbControlBlock> removed = new ArrayList<UsbControlBlock>();
+		final String name = device.getDeviceName();
+		final java.util.Iterator<java.util.Map.Entry<UsbDevice, UsbControlBlock>> it =
+				mCtrlBlocks.entrySet().iterator();
+		while (it.hasNext()) {
+			final java.util.Map.Entry<UsbDevice, UsbControlBlock> e = it.next();
+			final UsbDevice key = e.getKey();
+			final UsbControlBlock b = e.getValue();
+			final boolean match = (key != null && key.equals(device))
+					|| (!TextUtils.isEmpty(name) && ((key != null && name.equals(key.getDeviceName()))
+						|| (b != null && name.equals(b.getDeviceName()))));
+			if (match) {
+				it.remove();
+				if (b != null) removed.add(b);
+			}
+		}
+		for (final UsbControlBlock b : removed) {
+			try {
+				b.close();
+			} catch (final Throwable ignore) {
+			}
+		}
+	}
+
+	/**
+	 * ★ 清理系统中已不存在的设备对应的陈旧控制块（补偿丢失的 DETACHED 广播）。
+	 *   用未过滤的 UsbManager.getDeviceList() 判断存活，避免设备过滤器导致误关；
+	 *   查询异常时直接跳过本轮，避免误清洗。
+	 */
+	private void cleanupStaleCtrlBlocks() {
+		if (mCtrlBlocks.isEmpty()) return;
+		final HashMap<String, UsbDevice> all;
+		try {
+			all = mUsbManager.getDeviceList();
+		} catch (final Exception e) {
+			return;
+		}
+		if (all == null) return;
+		final Set<String> liveNames = new java.util.HashSet<String>();
+		for (final UsbDevice d : all.values()) {
+			if (d != null && !TextUtils.isEmpty(d.getDeviceName())) {
+				liveNames.add(d.getDeviceName());
+			}
+		}
+		final List<UsbControlBlock> stale = new ArrayList<UsbControlBlock>();
+		for (final java.util.Map.Entry<UsbDevice, UsbControlBlock> e : mCtrlBlocks.entrySet()) {
+			final UsbDevice key = e.getKey();
+			final UsbControlBlock b = e.getValue();
+			final String keyName = key != null ? key.getDeviceName() : null;
+			final String blockName = b != null ? b.getDeviceName() : null;
+			final boolean keyAlive = !TextUtils.isEmpty(keyName) && liveNames.contains(keyName);
+			final boolean blockAlive = !TextUtils.isEmpty(blockName) && liveNames.contains(blockName);
+			if (!keyAlive && !blockAlive) {
+				stale.add(b);
+			}
+		}
+		for (final UsbControlBlock b : stale) {
+			if (b != null) {
+				XLogWrapper.w(TAG, "cleanupStaleCtrlBlocks: remove stale block " + b.getDeviceName());
+				removeCtrlBlockValue(b);
+				try {
+					b.close();
+				} catch (final Throwable ignore) {
+				}
+			}
+		}
+	}
+
 	public UsbControlBlock openDevice(final UsbDevice device) throws SecurityException {
 		if (hasPermission(device)) {
-			UsbControlBlock result = mCtrlBlocks.get(device);
+			UsbControlBlock result = findCtrlBlock(device);
+			// ★ 陈旧块检测：连接已关闭，或块内设备节点已被重新枚举（与实时设备名不一致）时丢弃重建
+			if (result != null) {
+				final UsbDevice blockDev = result.getDevice();
+				final UsbDevice live = findLiveDevice(mUsbManager, device);
+				final boolean stale = result.getConnection() == null
+						|| (blockDev != null && live != null
+							&& !live.getDeviceName().equals(blockDev.getDeviceName()));
+				if (stale) {
+					removeCtrlBlockValue(result);
+					try {
+						result.close();
+					} catch (final Throwable ignore) {
+					}
+					result = null;
+				}
+			}
 			if (result == null) {
 				result = new UsbControlBlock(USBMonitor.this, device);    // この中でopenDeviceする
 				mCtrlBlocks.put(device, result);
@@ -588,12 +725,14 @@ public final class USBMonitor {
 				// when device removed
 				final UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
 				if (device != null) {
-					UsbControlBlock ctrlBlock = mCtrlBlocks.remove(device);
-					if (ctrlBlock != null) {
-						// cleanup
-						ctrlBlock.close();
-					}
+					// ★ 修复陈旧块泄漏：key 是快照、UsbControlBlock 内部会刷新成实时实例，
+					//   直接 remove(device) 经常删不掉 → 旧块永久残留 → 重插被当作「已连接」跳过
+					removeCtrlBlocksForDevice(device);
 					mDeviceCounts = 0;
+					// ★ 拔出广播到达时同步移除节点记录，保证同一节点重插时集合比较能识别为「新节点」
+					synchronized (mLastDeviceNames) {
+						mLastDeviceNames.remove(String.valueOf(device.getDeviceName()));
+					}
 					processDettach(device);
 				}
 			}
@@ -602,6 +741,8 @@ public final class USBMonitor {
 
 	/** number of connected & detected devices */
 	private volatile int mDeviceCounts = 0;
+	/** ★ 上一轮轮询看到的设备节点名集合（用于识别「同数量但换了/重插了设备」） */
+	private final Set<String> mLastDeviceNames = new HashSet<String>();
 	/**
 	 * periodically check connected devices and if it changed, call onAttach
 	 */
@@ -609,6 +750,9 @@ public final class USBMonitor {
 		@Override
 		public void run() {
 			if (destroyed) return;
+			// ★ 补偿丢失的拔出广播：清理系统中已不存在的设备对应的陈旧控制块，
+			//   否则旧块永久残留 → 重插被当作「已连接」跳过 → 插上没反应、无法出画面
+			cleanupStaleCtrlBlocks();
 			final List<UsbDevice> devices = getDeviceList();
 			final int n = devices.size();
 			final int hasPermissionCounts;
@@ -624,8 +768,24 @@ public final class USBMonitor {
 			// ★ 修复拔插丢广播后 onAttach 永不触发：旧实现只在条件成立的分支里更新
 			//   mDeviceCounts。若拔出广播丢失导致 mDeviceCounts 残留旧值，重插后设备数
 			//   与旧值相同（且权限数未增加）时条件永不成立。现在每轮都同步设备数，
-			//   用 shouldAttach 单独决定本轮是否回放 onAttach。
-			final boolean shouldAttach = (n > mDeviceCounts) || (m > hasPermissionCounts);
+			//   同时比较设备节点名集合：出现新节点即视为新接入，用 shouldAttach 单独决定本轮是否回放 onAttach。
+			boolean hasNewNode = false;
+			final Set<String> currentNames = new HashSet<String>();
+			for (int i = 0; i < n; i++) {
+				final String dn = String.valueOf(devices.get(i).getDeviceName());
+				currentNames.add(dn);
+			}
+			synchronized (mLastDeviceNames) {
+				for (final String dn : currentNames) {
+					if (!mLastDeviceNames.contains(dn)) {
+						hasNewNode = true;
+						break;
+					}
+				}
+				mLastDeviceNames.clear();
+				mLastDeviceNames.addAll(currentNames);
+			}
+			final boolean shouldAttach = (n > mDeviceCounts) || (m > hasPermissionCounts) || hasNewNode;
 			mDeviceCounts = n;
 			if (shouldAttach) {
 				if (mOnDeviceConnectListener != null) {
@@ -634,7 +794,7 @@ public final class USBMonitor {
 						// ★ 修复 USB 重复连接：已建立连接的设备不再回放 attach 事件，
 						//   避免轮询/权限变化对其重复 requestPermission → processConnect → 二次 open
 						//   （同一设备二次 UVCCamera.open 会抢占 streaming 接口，native 报 err=-99）
-						if (mCtrlBlocks.containsKey(device)) {
+						if (findCtrlBlock(device) != null) {
 							continue;
 						}
 						mAsyncHandler.post(new Runnable() {
@@ -661,7 +821,17 @@ public final class USBMonitor {
 			if (DEBUG) XLogWrapper.v(TAG, "processConnect:device=" + device.getDeviceName());
 			UsbControlBlock ctrlBlock;
 			final boolean createNew;
-			ctrlBlock = mCtrlBlocks.get(device);
+			ctrlBlock = findCtrlBlock(device);
+			if (ctrlBlock != null && ctrlBlock.getConnection() == null) {
+				// ★ 陈旧已关闭块：移除重建。旧实现命中旧块走 createNew=false，
+				//   回调 onConnect 拿到的却是已关闭的块，打开必败
+				removeCtrlBlockValue(ctrlBlock);
+				try {
+					ctrlBlock.close();
+				} catch (final Throwable ignore) {
+				}
+				ctrlBlock = null;
+			}
 			if (ctrlBlock == null) {
 				ctrlBlock = new UsbControlBlock(USBMonitor.this, device);
 				mCtrlBlocks.put(device, ctrlBlock);
@@ -673,7 +843,7 @@ public final class USBMonitor {
 				if (ctrlBlock.getConnection() == null) {
 					XLogWrapper.e(TAG, "processConnect: Open device failed");
 					// ★ 修复：打开失败时移除无效连接，避免后续轮询/重试把它当作“已连接”而永久跳过
-					mCtrlBlocks.remove(device);
+					removeCtrlBlockValue(ctrlBlock);
 					ctrlBlock.close();
 					// ★ 修复“插上不弹授权但一直打不开”：hasPermission=true 却 openDevice()=null，
 					//   通常是系统持久授权与 usbfs 节点实际权限不一致（锁屏/息屏时插入、异常拔出后
@@ -726,7 +896,7 @@ public final class USBMonitor {
 	private void processAttach(final UsbDevice device) {
 		if (destroyed) return;
 		// ★ 修复：部分机型会重复投递 ATTACHED 广播，已连接设备直接忽略
-		if ((device != null) && mCtrlBlocks.containsKey(device)) return;
+		if ((device != null) && findCtrlBlock(device) != null) return;
 		if (DEBUG) XLogWrapper.v(TAG, "processAttach:");
 		if (mOnDeviceConnectListener != null) {
 			mAsyncHandler.post(new Runnable() {
@@ -1493,7 +1663,8 @@ public final class USBMonitor {
 					if (monitor.mOnDeviceConnectListener != null) {
 						monitor.mOnDeviceConnectListener.onDisconnect(mWeakDevice.get(), UsbControlBlock.this);
 					}
-					monitor.mCtrlBlocks.remove(getDevice());
+					// ★ 按值移除：key 可能与被刷新后的设备快照不一致，旧实现 remove(getDevice()) 删不掉
+					monitor.removeCtrlBlockValue(UsbControlBlock.this);
 				}
 			}
 		}

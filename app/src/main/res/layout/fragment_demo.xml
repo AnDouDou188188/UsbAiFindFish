@@ -21,13 +21,12 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
-        <!-- 加载过渡占位：使用正式应用图标（原 loading 动图已移除） -->
-        <ImageView
+        <pl.droidsonroids.gif.GifImageView
             android:id="@+id/uvcLogoIv"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:scaleType="centerInside"
-            android:src="@mipmap/ic_logo"
+            android:src="@mipmap/loading"
             android:background="#66000000"
             android:visibility="visible" />
 

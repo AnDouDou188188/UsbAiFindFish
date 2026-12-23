@@ -28,9 +28,7 @@
         android:theme="@style/Theme.ClinkCameraDemo"
         android:supportsRtl="true">
         <!-- ★ target 31+ 要求：带 intent-filter 的组件必须显式声明 exported -->
-        <!-- ★ launchMode=singleTop：USB 插入唤起时若闪屏页正好在栈顶则复用同一实例，
-             避免闪屏页反复入栈（界面重复进入）；App 已在运行的情况由
-             SplashActivity.onCreate 直接回主界面处理（见 DemoApplication.hasLiveActivity） -->
+        <!-- ★ launchMode=singleTop：重复点击图标若闪屏页在栈顶则复用同一实例 -->
         <activity
             android:name="com.ayf.demo.SplashActivity"
             android:exported="true"
@@ -42,8 +40,23 @@
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- USB 摄像头插入唤起：系统弹窗用户确认后才启动（非自启动），
-                 设备匹配规则复用 UVC 过滤器 default_device_filter.xml -->
+        </activity>
+
+        <!-- ★ USB 摄像头插入由主界面直接接收（不再经过 SplashActivity，避免插入瞬间
+             闪屏盖住界面/闪烁）：
+             - launchMode=singleTask：App 已在前台/后台时系统复用现有实例回调
+               onNewIntent，不重建界面，仅由 DemoFragment 的 HUD 显示
+               “正在连接 USB 摄像头…”并自动打开画面；
+             - 冷启动直达本页且隐私政策未同意时，MainActivity.onCreate 会转交
+               SplashActivity 展示合规弹窗（同意前不初始化任何敏感能力）；
+             - 设备匹配规则复用 UVC 过滤器 default_device_filter.xml，
+               MainActivity 内再用 isUsbCamera 校验，过滤扩展坞等非摄像头设备。 -->
+        <activity
+            android:name="com.ayf.demo.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.ClinkCameraDemo.NoActionBar">
+            <!-- USB 摄像头插入唤起 -->
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
 
@@ -53,10 +66,6 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/default_device_filter" />
         </activity>
-
-        <activity android:name="com.ayf.demo.MainActivity"
-            android:exported="false"
-            android:theme="@style/Theme.ClinkCameraDemo.NoActionBar" />
     </application>
 
 </manifest>

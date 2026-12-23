@@ -99,12 +99,12 @@ static pthread_mutex_t g_class_names_mutex = PTHREAD_MUTEX_INITIALIZER;
 // ================================================================
 // ★ 当前模型名 / 输入尺寸
 //   模型位于 assets 根目录：{model}.param / {model}.bin / {model}.txt
-//   默认 yolo26m_640：assets 中只有 fishm_640 / yolo26m_640 两套模型。
+//   默认 yolo26n_640：assets 中只有 fishn_640（27 类鱼）/ yolo26n_640（80 类）两套模型。
 //   旧默认值 yolov26n_320 在 assets 中不存在，导致 CameraUVC 每次打开时的
 //   无参 initYolo() 必然失败（日志 "model files not found"），随后
 //   demo 层再用真实模型重加载一次，白白多耗约 1 秒。
 // ================================================================
-static const char* DEFAULT_MODEL_NAME = "yolo26m_640";
+static const char* DEFAULT_MODEL_NAME = "yolo26n_640";
 static std::string g_current_model = DEFAULT_MODEL_NAME;
 static pthread_mutex_t g_model_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -185,7 +185,7 @@ static std::vector<char> g_font_data;
 static int        g_ft_last_size = -1;
 
 // ★ 字形位图缓存：同一字符+字号只光栅化一次，避免每帧重复 FreeType 渲染。
-//   putTextCN/getTextSizeCN 只被预览线程调用，无需加锁。
+//   ★ 现在预览、录像叠加、拍照叠绘线程都会调用，统一由 g_draw_mutex 串行保护。
 struct CachedGlyph {
     int width = 0, height = 0;   // 位图尺寸
     int pitch = 0;               // 位图行跨距（字节）
@@ -254,6 +254,40 @@ static std::atomic<int>  g_pic_saturation(0);        // 饱和度 -50~50
 static std::atomic<int>  g_pic_sharpness(0);         // 锐度 0~100
 static std::atomic<bool> g_draw_boxes(true);         // 识别框显示（关闭不影响识别/录像）
 
+// ★ 去水增强（水下）：自动检测水体并去除蓝绿偏色/浑浊雾化，仅在水下生效
+static std::atomic<bool>  g_water_remove_enabled(false);   // 开关（默认关）
+static std::atomic<int>   g_wr_level(1);                   // 强度档位 0柔和/1标准/2强/3极致
+static std::atomic<bool>  g_wr_in_water(false);            // 滞回水体判定状态
+static std::atomic<float> g_wr_strength(0.0f);             // 去水强度（低通平滑后 0~1）
+static std::atomic<float> g_wr_water_ratio(0.0f);          // 最近水体像素占比
+static std::atomic<float> g_wr_depth01(0.0f);              // 等效水深 0~1
+static std::atomic<float> g_wr_turbidity(0.0f);            // 估计浑浊度 0~1
+
+// ================================================================
+// 曲面纠正（鱼眼 / 270° 环视广角近距畸变矫正）
+// ================================================================
+static std::atomic<bool>  g_fisheye_enabled(false);
+static std::atomic<float> g_fisheye_strength(0.35f);   // 0~1，越大越接近直线
+static pthread_mutex_t g_fisheye_mutex = PTHREAD_MUTEX_INITIALIZER;
+static cv::Mat g_fisheye_mapX, g_fisheye_mapY;
+static int g_fisheye_mapW = 0, g_fisheye_mapH = 0;
+static float g_fisheye_mapStrength = -1.0f;
+
+// ================================================================
+// 物体距离估算（针孔模型 + 类别真实尺寸表）
+// ================================================================
+static std::atomic<bool>  g_dist_enabled(true);
+static std::atomic<float> g_hfov_deg(120.0f);          // 镜头水平视场角（度）
+// 产生当前 g_last_detections 的帧尺寸，由检测线程与检测结果同步更新（g_det_mutex 保护）
+static int g_det_frame_w = 640, g_det_frame_h = 480;
+
+// ★ 绘制互斥锁：预览线程 / 录像回调线程 / 拍照 JNI 线程都会进入 draw_time、
+//   draw_detections（共享 FreeType face、g_ft_last_size 与 g_glyph_cache，非线程安全）
+static pthread_mutex_t g_draw_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+// ★ 录像帧叠加开关：仅 Java 侧录像中打开，避免平时回调帧白白做色彩转换
+static std::atomic<bool> g_video_overlay_enabled(false);
+
 static int64_t now_ms() {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -321,6 +355,264 @@ static void enhanceImage(cv::Mat& rgba) {
             }
         }
     }, 64);
+}
+
+// ================================================================
+// 去水增强（水下自适应，默认关闭，由画面设置开关控制）
+//   目标：自动检测画面是否在水下，剥离水体造成的蓝绿偏色与浑浊雾化，
+//         只保留鱼/物体本身画面，提升目视清晰度与 YOLO 识别率。
+//   难点：水的色偏与浑浊随水深、水质剧烈变化 → 分层自适应解决：
+//   ① 水体检测：160x120 跨步采样，蓝/绿主导 + 红通道缺失 + 蓝绿不悬殊
+//      （排除草地等陆地绿色场景），滞回（进 0.40 / 出 0.24）防临界闪烁；
+//   ② 等效水深 depth01：由红通道缺失度推算（红光衰减越重水越深），
+//      水深模块有实测值时取两者较大；浑浊度 turb01：图像估计（暗通道雾化 +
+//      亮度方差）与用户浑浊度档位先验融合；
+//   ③ 处理链路（按物理成因分步）：
+//      a. 暗通道先验去浑 DCP：A=暗通道最亮 0.5% 像素均值，透射率
+//         t=1-ω·min(Ic/Ac) 低分辨率求解 + erode/blur 平滑，ω/t0 随浑浊度自适应；
+//      b. 红通道增益补偿（随水深/浑浊自适应，上限 2.7 防噪声爆炸）+ G/B 轻微互衡；
+//      c. 低分辨率 CLAHE 亮度比值图局部对比（保色相），去雾感、提暗部细节；
+//      d. 全分辨率单趟 parallel_for_ 合成，结果与原图按平滑强度混合。
+//   性能：水面以上仅采样统计即早退（~0.1ms）；水下低分辨率求映射 +
+//         全分辨率单趟合成，thread_local 复用缓冲避免每帧分配。
+// ================================================================
+static inline float wr_clamp(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void applyWaterRemoval(cv::Mat& rgba) {
+    if (rgba.empty() || rgba.type() != CV_8UC4) return;
+    const int W = rgba.cols, H = rgba.rows;
+    if (W < 64 || H < 48) return;
+
+    // ---- ① 低分辨率跨步采样（160x120）：水体统计 + 缩略图 ----
+    const int LW = 160, LH = 120;
+    static thread_local cv::Mat smallRgb, grayLow;
+    smallRgb.create(LH, LW, CV_8UC3);
+    grayLow.create(LH, LW, CV_8UC1);
+    const int stepX = std::max(1, W / LW);
+    const int stepY = std::max(1, H / LH);
+    const int total = LH * LW;
+
+    uint32_t darkHist[256] = {0};
+    long long sumR = 0, sumMaxGB = 0, sumLum = 0, sumLum2 = 0, darkSum = 0;
+    int waterPx = 0;
+    for (int y = 0; y < LH; ++y) {
+        const uint8_t* row = rgba.ptr<uint8_t>(std::min(H - 1, y * stepY));
+        uint8_t* dst = smallRgb.ptr<uint8_t>(y);
+        uint8_t* gdst = grayLow.ptr<uint8_t>(y);
+        for (int x = 0; x < LW; ++x) {
+            const uint8_t* p = row + (size_t)std::min(W - 1, x * stepX) * 4;
+            const int pr = p[0], pg = p[1], pb = p[2];
+            dst[x * 3 + 0] = p[0];
+            dst[x * 3 + 1] = p[1];
+            dst[x * 3 + 2] = p[2];
+            const int luma = (pr * 299 + pg * 587 + pb * 114) / 1000;
+            gdst[x] = (uint8_t)luma;
+            const int mx = pg > pb ? pg : pb;
+            const int mn = pg < pb ? pg : pb;
+            const int dark = pr < mn ? pr : mn;
+            darkHist[dark]++;
+            darkSum += dark;
+            sumR += pr;
+            sumMaxGB += mx;
+            sumLum += luma;
+            sumLum2 += (long long)luma * luma;
+            // 水体像素：蓝/绿显著高于红（水下红光被吸收）且蓝绿不悬殊（排除草地型）
+            if (luma >= 16 && luma <= 228 && mx >= 32
+                && (mx - pr) >= std::max(12, mx * 14 / 100)
+                && pr * 100 <= mx * 80
+                && pb * 100 >= pg * 62) {
+                waterPx++;
+            }
+        }
+    }
+    const float waterRatio = (float)waterPx / (float)total;
+
+    // ---- 滞回水体判定 + 强度低通（进快出慢，避免临界闪烁）----
+    bool inWater = g_wr_in_water.load();
+    if (!inWater && waterRatio >= 0.40f) inWater = true;
+    else if (inWater && waterRatio < 0.24f) inWater = false;
+    g_wr_in_water.store(inWater);
+
+    // ★ 强度档位参数表（弱/标准/强/极致）：标准档数值与无档位版完全一致
+    static const float kLvStrengthScale[4] = {0.72f, 1.00f, 1.32f, 1.70f};  // 混合强度系数
+    static const float kLvGainBase[4]      = {0.22f, 0.30f, 0.40f, 0.50f};  // 红增益基础项
+    static const float kLvGainDepth[4]     = {0.70f, 0.95f, 1.25f, 1.55f};  // 红增益水深项
+    static const float kLvGainCap[4]       = {2.00f, 2.70f, 3.50f, 4.40f};  // 红增益上限
+    static const float kLvOmegaAdd[4]      = {-0.10f, 0.0f, 0.10f, 0.20f};  // 去雾力度增量
+    static const float kLvClipAdd[4]       = {-0.5f, 0.0f, 0.8f, 1.6f};     // CLAHE 对比增量
+    int wrLevel = g_wr_level.load();
+    if (wrLevel < 0) wrLevel = 0;
+    if (wrLevel > 3) wrLevel = 3;
+
+    const float baseTarget = inWater ? wr_clamp((waterRatio - 0.18f) / 0.40f, 0.30f, 1.0f) : 0.0f;
+    const float target = wr_clamp(baseTarget * kLvStrengthScale[wrLevel], 0.0f, 1.0f);
+    const float prevS = g_wr_strength.load();
+    const float strength = prevS + (target - prevS) * (target > prevS ? 0.55f : 0.15f);
+    if (strength < 0.02f) {
+        // 非水体（陆地/出水）：复位后直接返回，零额外处理开销
+        if (prevS != 0.0f) g_wr_strength.store(0.0f);
+        return;
+    }
+    g_wr_strength.store(strength);
+
+    // ---- ② 水深 / 浑浊度自适应 ----
+    const float meanLum = (float)sumLum / total;
+    float lumVar = (float)((double)sumLum2 / total - (double)meanLum * meanLum);
+    if (!(lumVar > 0.0f)) lumVar = 0.0f;
+    const float lumStd = std::sqrt(lumVar);
+    const float meanMaxGB = (float)sumMaxGB / total;
+    const float meanR = (float)sumR / total;
+    float depth01 = wr_clamp((meanMaxGB - meanR) / std::max(meanMaxGB, 24.0f), 0.0f, 1.0f);
+    if (g_depth_enabled) {
+        pthread_mutex_lock(&g_depth_mutex);
+        const float dcm = g_depth_cm;
+        pthread_mutex_unlock(&g_depth_mutex);
+        const float dcm01 = wr_clamp(dcm / 400.0f, 0.0f, 1.0f);
+        if (dcm01 > depth01) depth01 = dcm01;
+    }
+    const float veil = wr_clamp(((float)darkSum / total) / 96.0f, 0.0f, 1.0f);
+    const float turbStd = wr_clamp(1.0f - lumStd / 55.0f, 0.0f, 1.0f);
+    const float turbImg = 0.55f * veil + 0.45f * turbStd;
+    int userTurb = g_depth_turbidity.load();
+    if (userTurb < 0) userTurb = 0;
+    if (userTurb > 2) userTurb = 2;
+    const float turb01 = wr_clamp(0.74f * turbImg + 0.26f * (userTurb * 0.5f), 0.0f, 1.0f);
+    g_wr_water_ratio.store(waterRatio);
+    g_wr_depth01.store(depth01);
+    g_wr_turbidity.store(turb01);
+
+    // ---- ③ 暗通道先验去浑：背景光 A + 低分辨率透射率图 ----
+    const int topCount = std::max(1, total / 200);   // 最亮 0.5%
+    int acc = 0, darkThresh = 255;
+    for (int v = 255; v >= 0; --v) {
+        acc += (int)darkHist[v];
+        if (acc >= topCount) { darkThresh = v; break; }
+    }
+    long long aR = 0, aG = 0, aB = 0;
+    int aN = 0;
+    for (int y = 0; y < LH; ++y) {
+        const uint8_t* s = smallRgb.ptr<uint8_t>(y);
+        for (int x = 0; x < LW; ++x) {
+            const int r = s[x * 3], g = s[x * 3 + 1], b = s[x * 3 + 2];
+            int d = r < g ? r : g;
+            d = d < b ? d : b;
+            if (d >= darkThresh) { aR += r; aG += g; aB += b; aN++; }
+        }
+    }
+    if (aN <= 0) aN = 1;
+    // A 各通道设下限 24：水下背景光红分量极低，防恢复公式除零放大
+    const float Ar = std::max(24.0f, (float)aR / aN);
+    const float Ag = std::max(24.0f, (float)aG / aN);
+    const float Ab = std::max(24.0f, (float)aB / aN);
+    const float omega = wr_clamp(0.52f + 0.33f * turb01 + kLvOmegaAdd[wrLevel], 0.42f, 0.92f);  // 清澈~浑浊 + 档位增量
+    const float t0 = wr_clamp(0.36f - 0.15f * turb01, 0.20f, 0.36f);   // 透射率下限随浑浊降低
+
+    static thread_local cv::Mat tLow, lumLow, claheOut;
+    tLow.create(LH, LW, CV_32FC1);
+    const float invAr = 1.0f / Ar, invAg = 1.0f / Ag, invAb = 1.0f / Ab;
+    for (int y = 0; y < LH; ++y) {
+        const uint8_t* s = smallRgb.ptr<uint8_t>(y);
+        float* td = tLow.ptr<float>(y);
+        for (int x = 0; x < LW; ++x) {
+            const float rr = s[x * 3 + 0] * invAr;
+            const float gg = s[x * 3 + 1] * invAg;
+            const float bb = s[x * 3 + 2] * invAb;
+            float mn = rr < gg ? rr : gg;
+            if (bb < mn) mn = bb;
+            mn = wr_clamp(mn, 0.0f, 1.0f);
+            td[x] = 1.0f - omega * mn;
+        }
+    }
+    static thread_local cv::Mat kernel3;
+    if (kernel3.empty()) kernel3 = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+    cv::erode(tLow, tLow, kernel3);   // 3x3 min filter（雾最浓处取透射率，抑制光晕）
+    cv::blur(tLow, tLow, cv::Size(9, 9), cv::Point(-1, -1), cv::BORDER_REPLICATE);
+
+    // ---- ④ 低分辨率 CLAHE 亮度比值图（局部对比 / 去雾感 / 提暗部细节）----
+    static thread_local cv::Ptr<cv::CLAHE> clahe;
+    static thread_local double claheLastClip = -1.0;
+    if (clahe.empty()) clahe = cv::createCLAHE(2.0, cv::Size(8, 8));
+    const double clipLimit = std::max(1.2, 2.0 + 2.0 * (double)turb01 + (double)kLvClipAdd[wrLevel]);
+    if (std::fabs(clipLimit - claheLastClip) > 0.05) {
+        clahe->setClipLimit(clipLimit);
+        claheLastClip = clipLimit;
+    }
+    clahe->apply(grayLow, claheOut);
+    lumLow.create(LH, LW, CV_32FC1);
+    const float contrastAmt = 0.55f + 0.45f * turb01;
+    for (int y = 0; y < LH; ++y) {
+        const uint8_t* g = grayLow.ptr<uint8_t>(y);
+        const uint8_t* c = claheOut.ptr<uint8_t>(y);
+        float* ld = lumLow.ptr<float>(y);
+        for (int x = 0; x < LW; ++x) {
+            float ratio = ((float)c[x] + 12.0f) / ((float)g[x] + 12.0f);
+            ratio = 1.0f + (ratio - 1.0f) * contrastAmt;
+            ld[x] = wr_clamp(ratio, 0.72f, 1.55f);
+        }
+    }
+    cv::blur(lumLow, lumLow, cv::Size(3, 3), cv::Point(-1, -1), cv::BORDER_REPLICATE);
+
+    // ---- ⑤ 全分辨率单趟合成：DCP 恢复 → 红增益补偿 → CLAHE 比值 → 强度混合 ----
+    // 映射场低分辨率上采样：超大分辨率（拍照原图）用半尺寸映射，省内存与耗时
+    const bool halfMap = ((W & 1) == 0) && ((H & 1) == 0) && (W * H > 1200000);
+    const int mw = halfMap ? (W / 2) : W;
+    const int mh = halfMap ? (H / 2) : H;
+    static thread_local cv::Mat tFull, lumFull;
+    cv::resize(tLow, tFull, cv::Size(mw, mh), 0, 0, cv::INTER_LINEAR);
+    cv::resize(lumLow, lumFull, cv::Size(mw, mh), 0, 0, cv::INTER_LINEAR);
+
+    // 红通道增益：随水深/浑浊/档位自适应（上限 弱2.0 → 极致4.4），G/B 轻微互衡去剩留青蓝偏
+    const float gainR = std::min(kLvGainCap[wrLevel],
+                                 1.0f + (kLvGainBase[wrLevel] + kLvGainDepth[wrLevel] * depth01
+                                         + 0.35f * turb01) * strength);
+    const float gainG = 1.0f - 0.05f * strength;
+    const float gainB = 1.0f - 0.10f * strength;
+    const float s = strength;
+    const int mapShift = halfMap ? 1 : 0;
+    uint8_t* dp0 = rgba.ptr<uint8_t>(0);
+    // ★ 映射数据基址/行步长提前提取为普通局部变量：TBB 工作线程内的 thread_local
+    //   实例从未构造（step.p 为 NULL），lambda 内不得直接访问 tFull/lumFull，否则崩溃
+    const float* tMapBase = tFull.ptr<float>(0);
+    const float* lMapBase = lumFull.ptr<float>(0);
+    const size_t tMapStride = tFull.step[0] / sizeof(float);
+    const size_t lMapStride = lumFull.step[0] / sizeof(float);
+    cv::parallel_for_(cv::Range(0, H), [&](const cv::Range& r) {
+        for (int y = r.start; y < r.end; ++y) {
+            uint8_t* d = dp0 + (size_t)y * W * 4;
+            const float* tp = tMapBase + (size_t)(y >> mapShift) * tMapStride;
+            const float* lp = lMapBase + (size_t)(y >> mapShift) * lMapStride;
+            for (int x = 0; x < W; ++x, d += 4) {
+                float t = tp[x >> mapShift];
+                if (t < t0) t = t0;
+                const float invT = 1.0f / t;
+                const float o0 = d[0], o1 = d[1], o2 = d[2];
+                float j0 = ((o0 - Ar) * invT + Ar) * gainR;
+                float j1 = ((o1 - Ag) * invT + Ag) * gainG;
+                float j2 = ((o2 - Ab) * invT + Ab) * gainB;
+                const float lg = lp[x >> mapShift];
+                j0 *= lg; j1 *= lg; j2 *= lg;
+                j0 = o0 + (wr_clamp(j0, 0.0f, 255.0f) - o0) * s;
+                j1 = o1 + (wr_clamp(j1, 0.0f, 255.0f) - o1) * s;
+                j2 = o2 + (wr_clamp(j2, 0.0f, 255.0f) - o2) * s;
+                int i0 = (int)(j0 + 0.5f); i0 = i0 < 0 ? 0 : (i0 > 255 ? 255 : i0);
+                int i1 = (int)(j1 + 0.5f); i1 = i1 < 0 ? 0 : (i1 > 255 ? 255 : i1);
+                int i2 = (int)(j2 + 0.5f); i2 = i2 < 0 ? 0 : (i2 > 255 ? 255 : i2);
+                d[0] = (uint8_t)i0;
+                d[1] = (uint8_t)i1;
+                d[2] = (uint8_t)i2;
+            }
+        }
+    }, 64);
+
+    // 入水/离水切换日志（仅状态变化时输出，避免刷屏）
+    static std::atomic<int> s_lastLogInWater(-1);
+    const int iw = inWater ? 1 : 0;
+    if (s_lastLogInWater.exchange(iw) != iw) {
+        LOGI("[waterRemove] %s: ratio=%.2f depth=%.2f turb=%.2f strength=%.2f",
+             inWater ? "IN-WATER" : "OUT-WATER", waterRatio, depth01, turb01, strength);
+    }
 }
 
 // ================================================================
@@ -613,6 +905,9 @@ static void* yolo_detect_thread_func(void*) {
 
             pthread_mutex_lock(&g_det_mutex);
             g_last_detections = objs;
+            // ★ 记录检测坐标系帧尺寸：距离估算要用原始帧宽计算焦距像素
+            g_det_frame_w = frame.cols;
+            g_det_frame_h = frame.rows;
             pthread_mutex_unlock(&g_det_mutex);
         }
     }
@@ -656,6 +951,135 @@ static void yolo_submit_frame(const cv::Mat& rgb_frame) {
     g_pending_ready = true;
     pthread_cond_signal(&g_pending_cond);
     pthread_mutex_unlock(&g_pending_mutex);
+}
+
+// ================================================================
+// 曲面纠正：径向畸变矫正 remap（向内采样，无黑边）
+//   鱼眼/270° 环视镜头近距边缘弯曲，用径向映射把外围内容拉直：
+//   k = -0.45 * strength，采样点内缩 (1 + k*r_n^2)，r_n 为到画面中心的归一化半径。
+//   映射表按 (W,H,强度) 缓存，重建在锁内、remap 在锁外执行。
+// ================================================================
+static void ensure_fisheye_map_locked(int W, int H, float strength) {
+    float q = std::round(strength * 20.0f) / 20.0f;   // 强度量化到 0.05 步长，减少重建
+    if (g_fisheye_mapW == W && g_fisheye_mapH == H &&
+        std::fabs(g_fisheye_mapStrength - q) < 0.001f &&
+        !g_fisheye_mapX.empty()) {
+        return;
+    }
+    g_fisheye_mapX.create(H, W, CV_32FC1);
+    g_fisheye_mapY.create(H, W, CV_32FC1);
+    const float cx = (W - 1) * 0.5f, cy = (H - 1) * 0.5f;
+    const float maxR = std::sqrt(cx * cx + cy * cy);
+    const float k = -0.45f * q;
+    float* mx = g_fisheye_mapX.ptr<float>(0);
+    float* my = g_fisheye_mapY.ptr<float>(0);
+    for (int y = 0; y < H; y++) {
+        float dy = (float)y - cy;
+        for (int x = 0; x < W; x++) {
+            float dx = (float)x - cx;
+            float rn2 = (dx * dx + dy * dy) / (maxR * maxR);
+            float s = 1.0f + k * rn2;
+            float sx = cx + dx * s;
+            float sy = cy + dy * s;
+            if (sx < 0) sx = 0; else if (sx > W - 1) sx = W - 1;
+            if (sy < 0) sy = 0; else if (sy > H - 1) sy = H - 1;
+            mx[y * W + x] = sx;
+            my[y * W + x] = sy;
+        }
+    }
+    g_fisheye_mapW = W; g_fisheye_mapH = H; g_fisheye_mapStrength = q;
+}
+
+static bool prepare_fisheye_maps(int W, int H, cv::Mat& mapX, cv::Mat& mapY) {
+    if (!g_fisheye_enabled.load()) return false;
+    if (W < 32 || H < 16) return false;
+    float strength = g_fisheye_strength.load();
+    if (strength < 0.01f) return false;
+    pthread_mutex_lock(&g_fisheye_mutex);
+    ensure_fisheye_map_locked(W, H, strength);
+    mapX = g_fisheye_mapX;    // 浅拷贝：引用计数保证旧表在本帧 remap 期间存活
+    mapY = g_fisheye_mapY;
+    pthread_mutex_unlock(&g_fisheye_mutex);
+    return true;
+}
+
+static void apply_fisheye_rgba(cv::Mat& rgba) {
+    int W = rgba.cols, H = rgba.rows;
+    cv::Mat mapX, mapY;
+    if (!prepare_fisheye_maps(W, H, mapX, mapY)) return;
+    static thread_local cv::Mat tmp;
+    cv::remap(rgba, tmp, mapX, mapY, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    tmp.copyTo(rgba);
+}
+
+static void apply_fisheye_yuyv(uvc_frame_t *frame) {
+    int W = frame->width, H = frame->height;
+    cv::Mat mapX, mapY;
+    if (!prepare_fisheye_maps(W, H, mapX, mapY)) return;
+    static thread_local cv::Mat tmp;
+    cv::Mat yuyv(H, W, CV_8UC2, frame->data);
+    cv::remap(yuyv, tmp, mapX, mapY, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
+    memcpy(frame->data, tmp.data, (size_t) W * H * 2);
+}
+
+// ================================================================
+// 物体距离估算：针孔模型 dist = f_px * realSize / size_px
+//   焦距像素 f_px = (frameW / 2) / tan(hfov / 2)；变焦等效增大焦距，乘 zoom 补偿。
+//   各类别按真实最大尺寸表匹配（中文类名），未命中用 30cm 兜底。
+// ================================================================
+struct KnownRealSize { const char* name; float cm; };
+static const KnownRealSize kKnownRealSizes[] = {
+    // ---- 鱼类模型 fishn_640（27 类，以成鱼常见体长为准）----
+    {"鲫鱼", 22}, {"草鱼", 50}, {"鲢鱼", 45}, {"鳙鱼", 50}, {"青鱼", 65},
+    {"鲶鱼", 40}, {"黑鱼", 45}, {"黄颡鱼", 15}, {"罗非鱼", 25}, {"中华倒刺鲃", 30},
+    {"四川华鳊", 20}, {"宽鳍鱲", 12}, {"岩原鲤", 35}, {"江团", 40}, {"沙塘鳢", 12},
+    {"溪石斑", 15}, {"白甲鱼", 25}, {"翘嘴", 35}, {"马口鱼", 15}, {"泥鳅", 15},
+    {"白条", 15}, {"虾虎鱼", 8}, {"食蚊鱼", 4}, {"鳑鲏", 8}, {"麦穗鱼", 10},
+    {"鲤鱼", 40}, {"鱼", 25},
+    // ---- COCO 80 中文 ----
+    {"人", 170}, {"自行车", 170}, {"汽车", 450}, {"摩托车", 200}, {"飞机", 3500},
+    {"公交车", 1100}, {"火车", 2000}, {"卡车", 800}, {"船", 600}, {"红绿灯", 30},
+    {"消防栓", 60}, {"停止标志", 60}, {"停车计时器", 150}, {"长椅", 150}, {"鸟", 25},
+    {"猫", 45}, {"狗", 70}, {"马", 200}, {"羊", 110}, {"牛", 200},
+    {"大象", 400}, {"熊", 180}, {"斑马", 220}, {"长颈鹿", 400}, {"背包", 45},
+    {"雨伞", 100}, {"手提包", 35}, {"领带", 140}, {"行李箱", 70}, {"飞盘", 27},
+    {"滑雪板", 160}, {"单板滑雪", 150}, {"运动球", 24}, {"风筝", 100}, {"棒球棒", 85},
+    {"棒球手套", 30}, {"滑板", 80}, {"冲浪板", 200}, {"网球拍", 68}, {"瓶子", 24},
+    {"酒杯", 20}, {"杯子", 10}, {"叉子", 20}, {"刀", 25}, {"勺子", 20},
+    {"碗", 15}, {"香蕉", 18}, {"苹果", 8}, {"三明治", 15}, {"橙子", 8},
+    {"西兰花", 18}, {"胡萝卜", 22}, {"热狗", 18}, {"披萨", 35}, {"甜甜圈", 12},
+    {"蛋糕", 25}, {"椅子", 90}, {"沙发", 200}, {"盆栽", 80}, {"床", 200},
+    {"餐桌", 150}, {"马桶", 70}, {"电视", 110}, {"笔记本电脑", 35}, {"鼠标", 12},
+    {"遥控器", 18}, {"键盘", 45}, {"手机", 16}, {"微波炉", 50}, {"烤箱", 60},
+    {"烤面包机", 28}, {"水槽", 80}, {"冰箱", 180}, {"书", 24}, {"时钟", 30},
+    {"花瓶", 30}, {"剪刀", 18}, {"泰迪熊", 40}, {"吹风机", 22}, {"牙刷", 19},
+};
+
+static float get_real_size_cm(int label) {
+    std::string name = get_class_name(label);
+    for (const auto& ks : kKnownRealSizes) {
+        if (name == ks.name) return ks.cm;
+    }
+    return 30.0f;
+}
+
+static int estimate_dist_cm(const Object& obj, int frameW) {
+    if (!g_dist_enabled.load()) return 0;
+    if (frameW <= 0) return 0;
+    float sizePx = std::max(obj.rect.width, obj.rect.height);
+    if (sizePx < 8.0f) return 0;   // 过小的框距离估计不可靠
+    float hfov = g_hfov_deg.load();
+    if (hfov < 30.0f) hfov = 30.0f;
+    if (hfov > 175.0f) hfov = 175.0f;
+    const float kDeg2Rad = 3.14159265f / 180.0f;
+    float f_px = (frameW * 0.5f) / std::tan(hfov * 0.5f * kDeg2Rad);
+    float zoom = g_zoom_scale.load();
+    if (zoom < 1.0f) zoom = 1.0f;
+    float realCm = get_real_size_cm(obj.label);
+    float dist = f_px * zoom * realCm / sizePx;
+    if (dist < 3.0f) dist = 3.0f;
+    if (dist > 2000.0f) dist = 2000.0f;
+    return (int)(dist + 0.5f);
 }
 
 // ================================================================
@@ -794,6 +1218,7 @@ static cv::Size getTextSizeCN(const std::string& text, int fontHeight) {
 }
 
 static void draw_time(cv::Mat& rgba) {
+    pthread_mutex_lock(&g_draw_mutex);
     static time_t s_last_sec = 0;
     static std::string s_last_line;
     static int s_last_boxW = 0, s_last_boxH = 0;
@@ -814,7 +1239,7 @@ static void draw_time(cv::Mat& rgba) {
             s_last_boxH = 32 + padY * 2;
         }
     }
-    if (s_last_line.empty()) return;
+    if (s_last_line.empty()) { pthread_mutex_unlock(&g_draw_mutex); return; }
     int boxRight = rgba.cols - margin / 2;
     int boxLeft = boxRight - s_last_boxW;
     int boxTop = margin;
@@ -823,14 +1248,18 @@ static void draw_time(cv::Mat& rgba) {
         putTextCN(rgba, s_last_line, cv::Point(boxLeft + padX, baselineY),
                   32, cv::Scalar(0, 255, 0, 255));
     }
+    pthread_mutex_unlock(&g_draw_mutex);
 }
 
 static void draw_detections(cv::Mat& rgba) {
     std::vector<Object> objs;
+    int frameW = 640;
     pthread_mutex_lock(&g_det_mutex);
     objs = g_last_detections;
+    frameW = g_det_frame_w;
     pthread_mutex_unlock(&g_det_mutex);
     if (objs.empty()) return;
+    pthread_mutex_lock(&g_draw_mutex);
     const int lineType = cv::LINE_AA;
     const int boxThickness = 5;
     const int fontSize = 36;
@@ -841,8 +1270,13 @@ static void draw_detections(cv::Mat& rgba) {
         cv::Scalar cc(color[0], color[1], color[2], 255);
         cv::rectangle(rgba, box, cc, boxThickness, lineType);
         std::string name = get_class_name(obj.label);
+        int distCm = estimate_dist_cm(obj, frameW);
         char text[256];
-        snprintf(text, sizeof(text), "%s %.1f%%", name.c_str(), obj.prob * 100);
+        if (distCm > 0) {
+            snprintf(text, sizeof(text), "%s %.1f%% %dcm", name.c_str(), obj.prob * 100, distCm);
+        } else {
+            snprintf(text, sizeof(text), "%s %.1f%%", name.c_str(), obj.prob * 100);
+        }
         if (g_ft_face) {
             cv::Size ts = getTextSizeCN(text, fontSize);
             int labelTop = box.y - ts.height - 10;
@@ -854,6 +1288,57 @@ static void draw_detections(cv::Mat& rgba) {
                                 ? cv::Scalar(0, 0, 0, 255) : cv::Scalar(255, 255, 255, 255);
             putTextCN(rgba, text, cv::Point(box.x + 6, labelBot - 6), fontSize, textcc);
         }
+    }
+    pthread_mutex_unlock(&g_draw_mutex);
+}
+
+// ================================================================
+// 成片叠绘：时间 + 识别框(含距离)，供录像 YUYV / 拍照 NV21 两条通路复用
+// ================================================================
+static void draw_record_overlay_rgba(cv::Mat& rgba) {
+    draw_time(rgba);
+    if (g_recognize_enabled.load() && g_draw_boxes.load()) {
+        draw_detections(rgba);
+    }
+}
+
+static void apply_overlay_yuyv(uvc_frame_t *frame) {
+    // ★ 仅录像叠加开启时进入（时长录像帧才需要色彩转换）；
+    //   平时回调帧零开销（去水增强也仅在录像成片路径于此处生效）
+    if (!g_video_overlay_enabled.load()) return;
+    if (!frame || !frame->data) return;
+    int W = frame->width, H = frame->height;
+    if (W < 32 || H < 16) return;
+    static thread_local cv::Mat overlayRgba;
+    static thread_local cv::Mat overlayOut;
+    cv::Mat yuyv(H, W, CV_8UC2, frame->data);
+    cv::cvtColor(yuyv, overlayRgba, cv::COLOR_YUV2RGBA_YUY2);
+    // ★ 去水增强先于成片叠绘：时间/识别框不被染色，录像成片与预览效果一致
+    if (g_water_remove_enabled.load()) applyWaterRemoval(overlayRgba);
+    draw_record_overlay_rgba(overlayRgba);
+    cv::cvtColor(overlayRgba, overlayOut, cv::COLOR_RGBA2YUV_YUY2);
+    memcpy(frame->data, overlayOut.data, (size_t) W * H * 2);
+}
+
+// ★ RGBA → NV21(YUV420sp，VU 交错)：OpenCV 无 RGBA2YUV_NV21 转换码，
+//   先转 YV12(Y+V+U 三平面)再把 V/U 平面交错成 NV21
+static void rgba_to_nv21(const cv::Mat& rgba, cv::Mat& nv21Out) {
+    if (rgba.empty() || rgba.type() != CV_8UC4) return;
+    int W = rgba.cols, H = rgba.rows;
+    if ((W & 1) || (H & 1)) return;
+    static thread_local cv::Mat yv12;
+    cv::cvtColor(rgba, yv12, cv::COLOR_RGBA2YUV_YV12);
+    const size_t ySize = (size_t) W * H;
+    const size_t uvSize = ySize / 4;
+    nv21Out.create(H * 3 / 2, W, CV_8UC1);
+    uint8_t *dst = nv21Out.data;
+    memcpy(dst, yv12.data, ySize);
+    const uint8_t *vPlane = yv12.data + ySize;
+    const uint8_t *uPlane = vPlane + uvSize;
+    uint8_t *vuDst = dst + ySize;
+    for (size_t i = 0; i < uvSize; ++i) {
+        vuDst[i * 2] = vPlane[i];
+        vuDst[i * 2 + 1] = uPlane[i];
     }
 }
 
@@ -1048,6 +1533,22 @@ int UVCPreview::startPreview() {
     ENTER();
     int result = EXIT_FAILURE;
     if (!isRunning()) {
+        // ★ 每次新预览会话重置变焦为 1.0，防止全局静态 g_zoom_scale 残留上一次
+        //   会话的倍率导致刚出画面被中心裁剪（看起来被拉近）。
+        //   Java 侧 handleCameraOpened 会随后显式 applyZoom 恢复用户保存的倍率。
+        float prevZoom = g_zoom_scale.exchange(1.0f);
+        if (std::fabs(prevZoom - 1.0f) > 0.001f) {
+            LOGI("startPreview: reset zoom %.3f -> 1.000", prevZoom);
+        }
+        // ★ 同步重置曲面纠正开关：g_fisheye_enabled 是进程级全局静态量，上一次预览
+        //   会话若开着曲面纠正（k<0 向内采样 remap，画面会被放大），新会话在 Java 侧
+        //   applyPictureSettings 下发前的前几帧仍会按旧状态处理，表现为“关闭了曲面
+        //   纠正，开始画面还是近焦（放大）”。这里每次新会话从关闭开始，
+        //   Java 侧 handleCameraOpened 会随后按用户保存的设置重新下发。
+        bool prevFisheye = g_fisheye_enabled.exchange(false);
+        if (prevFisheye) {
+            LOGI("startPreview: reset fisheye enabled -> 0");
+        }
         mIsRunning = true;
         pthread_mutex_lock(&preview_mutex);
         if (LIKELY(mPreviewWindow)) {
@@ -1239,9 +1740,12 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
     static const int kCvThreads = std::max(1, (int)std::thread::hardware_concurrency() - 1);
     if (cv::getNumThreads() != kCvThreads) cv::setNumThreads(kCvThreads);
     cv::Mat rgba(frame->height, frame->width, CV_8UC4, frame->data);
+    // ★ 曲面纠正先于变焦/识别应用，保证预览、检测框、成片叠绘共用同一坐标系
+    apply_fisheye_rgba(rgba);
     bool noDetect = !g_recognize_enabled.load()
                     && !g_motion_enabled.load() && !g_depth_enabled
-                    && g_zoom_scale.load() < 1.001f && !g_enhance_enabled.load();
+                    && g_zoom_scale.load() < 1.001f && !g_enhance_enabled.load()
+                    && !g_water_remove_enabled.load();
     if (noDetect) {
         draw_time(rgba);
     } else {
@@ -1259,7 +1763,6 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
             zoomBuf.copyTo(rgba);
         }
         if (g_enhance_enabled.load()) enhanceImage(rgba);
-        draw_time(rgba);
         static int s_motion_tick = 0;
         if ((++s_motion_tick & 1) == 0) update_motion_level(rgba);
         static int64_t s_last_depth_ms = 0;
@@ -1269,6 +1772,11 @@ int copyToSurface(uvc_frame_t *frame, ANativeWindow **window) {
             s_last_depth_ms = t_depth;
             update_depth_cm(rgba);
         }
+        // ★ 去水增强放在运动/水深之后、YOLO 提交之前：
+        //   水深模块需基于原始色偏图像判定入水（红→蓝判据），不能被红通道恢复干扰；
+        //   去水后再画时间文字，避免文字被红通道增益染色
+        if (g_water_remove_enabled.load()) applyWaterRemoval(rgba);
+        draw_time(rgba);
         if (g_yolo && g_recognize_enabled.load()) {
             yolo_detect_start();
             int64_t interval = DETECT_INTERVAL_MS;
@@ -1472,8 +1980,11 @@ void UVCPreview::do_capture_surface(JNIEnv *env) {
 //   原实现变焦只作用在 copyToSurface 的预览帧上，回调帧(do_capture_callback → Java
 //   onFrame(NV21) → H264 编码)仍是广角画面，导致“预览变焦了、成片没变焦”。
 static void apply_zoom_yuyv(uvc_frame_t *frame) {
+    if (!frame || !frame->data) return;
+    // ★ 曲面纠正先于变焦执行，与预览管线 copyToSurface 的顺序保持一致
+    apply_fisheye_yuyv(frame);
     float zoom = g_zoom_scale.load();
-    if (zoom <= 1.001f || !frame || !frame->data) return;
+    if (zoom <= 1.001f) return;
     int W = frame->width, H = frame->height;
     if (W < 32 || H < 16) return;
     // YUYV 宏像素(2 字节一组)：裁剪宽与水平起点必须偶数对齐，否则 UV 错位串色
@@ -1491,6 +2002,8 @@ void UVCPreview::do_capture_callback(JNIEnv *env, uvc_frame_t *frame) {
     if (LIKELY(frame)) {
         // ★ 先应用变焦再转 NV21/RGBX：编码帧（录像成片）与预览画面保持一致
         apply_zoom_yuyv(frame);
+        // ★ 录像中叠加时间/识别框(含距离)：成片与预览所见一致
+        apply_overlay_yuyv(frame);
         uvc_frame_t *callback_frame = frame;
         if (mFrameCallbackObj) {
             if (mFrameCallbackFunc) {
@@ -1767,7 +2280,7 @@ return result;
 // ★ 获取当前模型的类别列表
 // ★ 修订「类名默认不勾选/类别显示错误」：进程刚启动、相机尚未打开时 g_class_names 还是空的，
 //   旧逻辑直接返回空数组，Kotlin 侧只能回退到 4 个 COCO 兜底类（飞盘/风筝/雨伞/鸟），
-//   与当前模型（默认 yolo26m_640 共 80 类）完全不符。这里按当前模型名即时从 assets 读取。
+//   与当前模型（默认 yolo26n_640 共 80 类）完全不符。这里按当前模型名即时从 assets 读取。
 extern "C" JNIEXPORT jobjectArray JNICALL
         Java_com_ayf_uvc_UVCCamera_nativeGetClassNames(JNIEnv* env, jclass clazz) {
 {
@@ -1828,7 +2341,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_ayf_uvc_UVCCamera_nativeSetZoomScale(JNIEnv* env, jclass clazz, jfloat scale) {
 if (scale < 1.0f) scale = 1.0f;
 if (scale > 5.0f) scale = 5.0f;
-g_zoom_scale.store(scale);
+float prev = g_zoom_scale.exchange(scale);
+if (std::fabs(prev - scale) > 0.01f) {
+LOGI("nativeSetZoomScale: %.3f -> %.3f", prev, scale);
+}
 }
 
 extern "C" JNIEXPORT jfloat JNICALL
@@ -1844,6 +2360,36 @@ g_enhance_enabled.store(enabled == JNI_TRUE);
 extern "C" JNIEXPORT jboolean JNICALL
         Java_com_ayf_uvc_UVCCamera_nativeIsEnhanceEnabled(JNIEnv* env, jclass clazz) {
 return g_enhance_enabled.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetWaterRemoveEnabled(JNIEnv* env, jclass clazz, jboolean enabled) {
+bool v = enabled == JNI_TRUE;
+bool prev = g_water_remove_enabled.exchange(v);
+if (prev != v) {
+LOGI("nativeSetWaterRemoveEnabled: %d -> %d", prev ? 1 : 0, v ? 1 : 0);
+}
+// ★ 关闭时复位去水状态（滞回/强度/统计），下次开启重新检测水体
+if (!v) {
+g_wr_in_water.store(false);
+g_wr_strength.store(0.0f);
+g_wr_water_ratio.store(0.0f);
+g_wr_depth01.store(0.0f);
+g_wr_turbidity.store(0.0f);
+}
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeIsWaterRemoveEnabled(JNIEnv* env, jclass clazz) {
+return g_water_remove_enabled.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetWaterRemoveLevel(JNIEnv* env, jclass clazz, jint level) {
+if (level < 0) level = 0;
+if (level > 3) level = 3;
+int prev = g_wr_level.exchange(level);
+if (prev != level) LOGI("nativeSetWaterRemoveLevel: %d -> %d", prev, level);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1866,6 +2412,83 @@ g_pic_sharpness.store(sharpness);
 extern "C" JNIEXPORT void JNICALL
 Java_com_ayf_uvc_UVCCamera_nativeSetDrawBoxes(JNIEnv* env, jclass clazz, jboolean enabled) {
 g_draw_boxes.store(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetFisheyeEnabled(JNIEnv* env, jclass clazz, jboolean enabled) {
+bool v = enabled == JNI_TRUE;
+bool prev = g_fisheye_enabled.exchange(v);
+if (prev != v) {
+LOGI("nativeSetFisheyeEnabled: %d -> %d", prev ? 1 : 0, v ? 1 : 0);
+}
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeIsFisheyeEnabled(JNIEnv* env, jclass clazz) {
+return g_fisheye_enabled.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetFisheyeStrength(JNIEnv* env, jclass clazz, jfloat strength) {
+if (strength < 0.0f) strength = 0.0f;
+if (strength > 1.0f) strength = 1.0f;
+float prev = g_fisheye_strength.exchange(strength);
+if (std::fabs(prev - strength) > 0.005f) {
+LOGI("nativeSetFisheyeStrength: %.2f -> %.2f", prev, strength);
+}
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetDistanceEnabled(JNIEnv* env, jclass clazz, jboolean enabled) {
+g_dist_enabled.store(enabled == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeIsDistanceEnabled(JNIEnv* env, jclass clazz) {
+return g_dist_enabled.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetCameraFov(JNIEnv* env, jclass clazz, jfloat fovDeg) {
+if (fovDeg < 30.0f) fovDeg = 30.0f;
+if (fovDeg > 175.0f) fovDeg = 175.0f;
+g_hfov_deg.store(fovDeg);
+}
+
+extern "C" JNIEXPORT jfloat JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeGetCameraFov(JNIEnv* env, jclass clazz) {
+return g_hfov_deg.load();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeSetVideoOverlayEnabled(JNIEnv* env, jclass clazz, jboolean enabled) {
+g_video_overlay_enabled.store(enabled == JNI_TRUE);
+}
+
+// ★ 拍照成片叠绘：NV21 原地叠加时间 + 识别框(含距离)，供 USB 拍照在存 JPEG 前调用
+extern "C" JNIEXPORT void JNICALL
+Java_com_ayf_uvc_UVCCamera_nativeDrawOverlayOnNv21(JNIEnv* env, jclass clazz,
+jbyteArray data, jint width, jint height) {
+if (!data || width <= 0 || height <= 0) return;
+if ((width & 1) != 0 || (height & 1) != 0) return;
+jsize len = env->GetArrayLength(data);
+if (len < width * height * 3 / 2) return;
+jbyte* bytes = env->GetByteArrayElements(data, nullptr);
+if (!bytes) return;
+try {
+cv::Mat nv21(height * 3 / 2, width, CV_8UC1, (void*)bytes);
+static thread_local cv::Mat rgbaBuf;
+static thread_local cv::Mat nv21Out;
+cv::cvtColor(nv21, rgbaBuf, cv::COLOR_YUV2RGBA_NV21);
+// ★ 去水增强先于叠绘：拍摄成片与预览效果一致，时间/识别框不被染色
+if (g_water_remove_enabled.load()) applyWaterRemoval(rgbaBuf);
+draw_record_overlay_rgba(rgbaBuf);
+rgba_to_nv21(rgbaBuf, nv21Out);
+memcpy(bytes, nv21Out.data, (size_t) width * height * 3 / 2);
+} catch (...) {
+LOGE("nativeDrawOverlayOnNv21 failed");
+}
+env->ReleaseByteArrayElements(data, bytes, 0);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2009,6 +2632,8 @@ s_phone_last_depth_ms = t;
 update_depth_cm(rgba);
 }
 }
+// ★ 去水增强：水深判定之后、YOLO 提交之前（手机检测帧同样受益）
+if (g_water_remove_enabled.load()) applyWaterRemoval(rgba);
 if (g_yolo && g_recognize_enabled.load()) {
 yolo_detect_start();
 int64_t interval = DETECT_INTERVAL_MS;
@@ -2033,12 +2658,14 @@ yolo_submit_frame(rgbBuf);
 extern "C" JNIEXPORT jfloatArray JNICALL
         Java_com_ayf_uvc_UVCCamera_nativeGetDetectionsDetailed(JNIEnv* env, jclass clazz) {
 std::vector<Object> objs;
+int frameW = 640;
 pthread_mutex_lock(&g_det_mutex);
 objs = g_last_detections;
+frameW = g_det_frame_w;
 pthread_mutex_unlock(&g_det_mutex);
 
-// 每个目标 6 个 float：[label, prob, x, y, w, h]
-const int stride = 6;
+// 每个目标 7 个 float：[label, prob, x, y, w, h, distCm]
+const int stride = 7;
 jfloatArray arr = env->NewFloatArray((jsize)objs.size() * stride);
 if (arr == nullptr || objs.empty()) return arr;
 
@@ -2051,6 +2678,7 @@ flat.push_back(o.rect.x);
 flat.push_back(o.rect.y);
 flat.push_back(o.rect.width);
 flat.push_back(o.rect.height);
+flat.push_back((float)estimate_dist_cm(o, frameW));
 }
 env->SetFloatArrayRegion(arr, 0, (jsize)flat.size(), flat.data());
 return arr;

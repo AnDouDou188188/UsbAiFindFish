@@ -135,8 +135,20 @@ public class UVCCamera {
 	public static native float[]   nativeGetDetectionsDetailed();
 	public static native void      nativeSetEnhanceEnabled(boolean enabled);
 	public static native boolean   nativeIsEnhanceEnabled();
+	public static native void      nativeSetWaterRemoveEnabled(boolean enabled);
+	public static native boolean   nativeIsWaterRemoveEnabled();
+	public static native void      nativeSetWaterRemoveLevel(int level);
 	public static native void      nativeSetPictureParams(int brightness, int contrast, int saturation, int sharpness);
 	public static native void      nativeSetDrawBoxes(boolean enabled);
+	public static native void      nativeSetFisheyeEnabled(boolean enabled);
+	public static native boolean   nativeIsFisheyeEnabled();
+	public static native void      nativeSetFisheyeStrength(float strength);
+	public static native void      nativeSetDistanceEnabled(boolean enabled);
+	public static native boolean   nativeIsDistanceEnabled();
+	public static native void      nativeSetCameraFov(float fovDeg);
+	public static native float     nativeGetCameraFov();
+	public static native void      nativeSetVideoOverlayEnabled(boolean enabled);
+	public static native void      nativeDrawOverlayOnNv21(byte[] data, int width, int height);
 
 	// ================================================================
 	// ★ 对外封装
@@ -176,8 +188,24 @@ public class UVCCamera {
 	public static float[] getDetectionsDetailed()             { return nativeGetDetectionsDetailed(); }
 	public static void setEnhanceEnabled(boolean enabled)     { nativeSetEnhanceEnabled(enabled); }
 	public static boolean isEnhanceEnabled()                  { return nativeIsEnhanceEnabled(); }
+	public static void setWaterRemoveEnabled(boolean enabled) { nativeSetWaterRemoveEnabled(enabled); }
+	public static boolean isWaterRemoveEnabled()              { return nativeIsWaterRemoveEnabled(); }
+	/** 去水强度档位：0=柔和 1=标准 2=强 3=极致 */
+	public static void setWaterRemoveLevel(int level)         { nativeSetWaterRemoveLevel(level); }
 	public static void setPictureParams(int b, int c, int s, int sh) { nativeSetPictureParams(b, c, s, sh); }
 	public static void setDrawBoxes(boolean enabled)          { nativeSetDrawBoxes(enabled); }
+	// ================================================================
+	// ★ 曲面纠正 / 物体距离 / 成片叠绘
+	// ================================================================
+	public static void setFisheyeEnabled(boolean enabled)     { nativeSetFisheyeEnabled(enabled); }
+	public static boolean isFisheyeEnabled()                  { return nativeIsFisheyeEnabled(); }
+	public static void setFisheyeStrength(float strength)     { nativeSetFisheyeStrength(strength); }
+	public static void setDistanceEnabled(boolean enabled)    { nativeSetDistanceEnabled(enabled); }
+	public static boolean isDistanceEnabled()                 { return nativeIsDistanceEnabled(); }
+	public static void setCameraFov(float fovDeg)             { nativeSetCameraFov(fovDeg); }
+	public static float getCameraFov()                        { return nativeGetCameraFov(); }
+	public static void setVideoOverlayEnabled(boolean on)     { nativeSetVideoOverlayEnabled(on); }
+	public static void drawOverlayOnNv21(byte[] data, int w, int h) { nativeDrawOverlayOnNv21(data, w, h); }
 
 	// ================================================================
 	// 原始字段

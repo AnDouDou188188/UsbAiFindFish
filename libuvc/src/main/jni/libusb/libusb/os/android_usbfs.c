@@ -1750,6 +1750,7 @@ static int claim_interface(struct libusb_device_handle *handle, int iface) {
 		if (errno == ENOENT) {
 			RETURN(LIBUSB_ERROR_NOT_FOUND, int);
 		} else if (errno == EBUSY) {
+			LOGE("claim interface busy, interface=%d fd=%d", iface, fd);
 			RETURN(LIBUSB_ERROR_BUSY, int);
 		} else if (errno == ENODEV) {
 			RETURN(LIBUSB_ERROR_NO_DEVICE, int);

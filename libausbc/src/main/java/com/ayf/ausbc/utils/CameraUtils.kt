@@ -72,6 +72,66 @@ object CameraUtils {
     }
 
     /**
+     * ★ 判断是否为 USB 网卡/OTG 扩展坞上的网络设备（如 AX88179A，003/003）。
+     *
+     * 识别依据：
+     *   1) ASIX 厂商 VID（0x0B95）系列网卡芯片；
+     *   2) CDC 通信控制类（class=2）/ CDC 数据类（class=10）设备或接口。
+     * 这类设备不是 UVC 摄像头，接入/拔出时必须尽早忽略，
+     * 避免干扰 USB 摄像头的授权/打开流程，也避免误导排查日志。
+     *
+     * @param device see [UsbDevice]
+     * @return true 表示 USB 网卡（非摄像头）
+     */
+    fun isUsbNetworkDevice(device: UsbDevice?): Boolean {
+        device ?: return false
+        // ASIX 系列 USB 网卡芯片（AX88179A / AX88179 / AX88772 等）
+        if (device.vendorId == 0x0B95) {
+            return true
+        }
+        // CDC 控制类设备或接口
+        if (device.deviceClass == UsbConstants.USB_CLASS_COMM) {
+            return true
+        }
+        for (i in 0 until device.interfaceCount) {
+            val cls = device.getInterface(i).interfaceClass
+            if (cls == UsbConstants.USB_CLASS_COMM || cls == UsbConstants.USB_CLASS_CDC_DATA) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * ★ 获取 USB 设备的可读显示名（用于日志/忽略提示文案）。
+     *
+     * 优先 productName；为空时对 ASIX 网卡按 VID/PID 给出兜底名称，
+     * 再退到 manufacturerName；都取不到返回空串，由调用方决定兜底文案。
+     *
+     * @param device see [UsbDevice]
+     * @return 设备显示名（可能为空串）
+     */
+    fun usbDeviceDisplayName(device: UsbDevice?): String {
+        device ?: return ""
+        val product = try {
+            device.productName?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+        if (product.isNotEmpty()) {
+            return product
+        }
+        if (device.vendorId == 0x0B95) {
+            return if (device.productId == 0x1790) "AX88179A" else "ASIX 网卡"
+        }
+        return try {
+            device.manufacturerName?.trim().orEmpty()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    /**
      * Is camera contains mic
      *
      * @param device usb device

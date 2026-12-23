@@ -1,10 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    画面调节面板（对齐鸿蒙 PictureSheet）：
+    画面调节面板（Tab 分类版，对齐鸿蒙 PictureSheet 风格）：
+    - 标题栏：画面调节 / 完成
+    - Tab 页签（一行四个，下划线指示样式，区别于下方胶囊按钮）：增强（增强模式 + 去水增强）、
+      色彩（亮度/锐度/对比度/饱和度/水下推荐）、镜头（曲面纠正/距离估算）、识别（识别框与文字）
+      —— 一次只展示一个分组，避免面板过长
     - 增强模式：关 / 标准（#00E5FF 青色 pill）
-    - 识别框显示开关
     - 亮度 / 锐度 / 对比度 / 饱和度 四滑条（0..100 offset 映射，避免负数 min）
-    - 水下推荐值一键恢复
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
@@ -49,7 +51,77 @@
             android:background="@drawable/bg_pic_done" />
     </LinearLayout>
 
+    <!-- ============ Tab 页签（一行四个，下划线指示样式） ============ -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp">
+
+        <TextView
+            android:id="@+id/picTabEnhanceBtn"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="增强"
+            android:textSize="15sp"
+            android:textColor="@drawable/selector_pic_tab_text"
+            android:background="@drawable/selector_pic_tab_bg" />
+
+        <TextView
+            android:id="@+id/picTabColorBtn"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="色彩"
+            android:textSize="15sp"
+            android:textColor="@drawable/selector_pic_tab_text"
+            android:background="@drawable/selector_pic_tab_bg" />
+
+        <TextView
+            android:id="@+id/picTabLensBtn"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="镜头"
+            android:textSize="15sp"
+            android:textColor="@drawable/selector_pic_tab_text"
+            android:background="@drawable/selector_pic_tab_bg" />
+
+        <TextView
+            android:id="@+id/picTabRecognizeBtn"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:text="识别"
+            android:textSize="15sp"
+            android:textColor="@drawable/selector_pic_tab_text"
+            android:background="@drawable/selector_pic_tab_bg" />
+    </LinearLayout>
+
+    <!-- Tab 栏底部细分隔线 -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="0.5dp"
+        android:layout_marginStart="20dp"
+        android:layout_marginEnd="20dp"
+        android:background="@color/pic_divider" />
+
     <ScrollView
+        android:id="@+id/picScrollView"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:maxHeight="560dp"
@@ -62,320 +134,662 @@
             android:orientation="vertical"
             android:paddingStart="20dp"
             android:paddingEnd="20dp"
+            android:paddingTop="14dp"
             android:paddingBottom="24dp">
 
-            <!-- ============ 增强模式 ============ -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="增强模式"
-                android:textSize="12sp"
-                android:textColor="@color/pic_text_secondary"
-                android:letterSpacing="0.04" />
-
+            <!-- ============ Tab 1：增强（增强模式 + 去水增强） ============ -->
             <LinearLayout
+                android:id="@+id/picTabEnhance"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
+                android:orientation="vertical">
+
+                <!-- 增强模式 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="增强模式"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary"
+                    android:letterSpacing="0.04" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picEnhanceOffBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="关"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picEnhanceStdBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="标准增强"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
 
                 <TextView
-                    android:id="@+id/picEnhanceOffBtn"
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="画面增强对 USB 摄像头生效；识别框开关对全部摄像头生效"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
+
+                <!-- 去水增强（水下） -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:text="去水增强（水下）"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary"
+                    android:letterSpacing="0.04" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picWaterOnBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="开启"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picWaterOffBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="关闭"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="去水强度档位"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picWaterLv0Btn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="柔和"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picWaterLv1Btn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="标准"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picWaterLv2Btn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="强"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picWaterLv3Btn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="极致"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="自动检测水域并去除蓝绿偏色与浑浊雾化，仅水下生效；档位越高去偏色/去雾越强，按水深与浑浊度自适应，对预览/录像/拍照生效"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
+            </LinearLayout>
+
+            <!-- ============ Tab 2：色彩（亮度/锐度/对比度/饱和度/水下推荐） ============ -->
+            <LinearLayout
+                android:id="@+id/picTabColor"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <!-- 亮度 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="亮度"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picBrightnessTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picBrightnessSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="100"
+                    app:isb_min="0"
+                    app:isb_progress="50"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
+
+                <!-- 锐度 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="锐度"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picSharpnessTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picSharpnessSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="100"
+                    app:isb_min="0"
+                    app:isb_progress="0"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
+
+                <!-- 对比度 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="对比度"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picContrastTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picContrastSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="100"
+                    app:isb_min="0"
+                    app:isb_progress="50"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
+
+                <!-- 饱和度 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="饱和度"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picSaturationTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="0"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picSaturationSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="100"
+                    app:isb_min="0"
+                    app:isb_progress="50"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
+
+                <!-- 水下推荐 -->
+                <TextView
+                    android:id="@+id/picRecommendBtn"
+                    android:layout_width="wrap_content"
                     android:layout_height="44dp"
-                    android:layout_weight="1"
+                    android:layout_marginTop="18dp"
+                    android:paddingStart="18dp"
+                    android:paddingEnd="18dp"
                     android:gravity="center"
                     android:clickable="true"
                     android:focusable="true"
-                    android:text="关"
+                    android:text="💧 水下推荐值"
                     android:textSize="14sp"
-                    android:textColor="@drawable/selector_pic_mode_text"
-                    android:background="@drawable/selector_pic_mode" />
+                    android:textColor="@color/pic_cyan"
+                    android:background="@drawable/bg_pic_recommend" />
 
                 <TextView
-                    android:id="@+id/picEnhanceStdBtn"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:layout_marginStart="10dp"
-                    android:gravity="center"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:text="标准增强"
-                    android:textSize="14sp"
-                    android:textColor="@drawable/selector_pic_mode_text"
-                    android:background="@drawable/selector_pic_mode" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="画面增强对 USB 摄像头生效；识别框开关对全部摄像头生效"
-                android:textSize="12sp"
-                android:textColor="@color/pic_text_secondary" />
-
-            <!-- ============ 识别框与文字 ============ -->
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
-                android:text="识别框与文字"
-                android:textSize="12sp"
-                android:textColor="@color/pic_text_secondary"
-                android:letterSpacing="0.04" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/picBoxesOnBtn"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:gravity="center"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:text="显示"
-                    android:textSize="14sp"
-                    android:textColor="@drawable/selector_pic_mode_text"
-                    android:background="@drawable/selector_pic_mode" />
-
-                <TextView
-                    android:id="@+id/picBoxesOffBtn"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:layout_marginStart="10dp"
-                    android:gravity="center"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:text="隐藏"
-                    android:textSize="14sp"
-                    android:textColor="@drawable/selector_pic_mode_text"
-                    android:background="@drawable/selector_pic_mode" />
-            </LinearLayout>
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:text="隐藏后不绘制识别框，识别与录像不受影响"
-                android:textSize="12sp"
-                android:textColor="@color/pic_text_secondary" />
-
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="0.5dp"
-                android:layout_marginTop="20dp"
-                android:background="@color/pic_divider" />
-
-            <!-- ============ 亮度 ============ -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
-
-                <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="亮度"
-                    android:textSize="14sp"
-                    android:textColor="@color/pic_text_primary" />
-
-                <TextView
-                    android:id="@+id/picBrightnessTv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/pic_cyan" />
+                    android:layout_marginTop="8dp"
+                    android:text="清澈水域推荐：亮度 +15 · 锐度 60 · 对比度 +20 · 饱和度 +10"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
             </LinearLayout>
 
-            <com.warkiz.widget.IndicatorSeekBar
-                android:id="@+id/picBrightnessSb"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:isb_max="100"
-                app:isb_min="0"
-                app:isb_progress="50"
-                app:isb_seek_smoothly="true"
-                app:isb_show_indicator="circular_bubble"
-                app:isb_indicator_color="@color/pic_cyan"
-                app:isb_indicator_text_color="@color/pic_text_on_cyan"
-                app:isb_thumb_color="@color/white"
-                app:isb_thumb_size="20dp"
-                app:isb_track_background_color="@color/pic_track_bg"
-                app:isb_track_progress_color="@color/pic_cyan"
-                app:isb_track_progress_size="4dp"
-                app:isb_track_background_size="4dp"
-                app:isb_track_rounded_corners="true" />
-
-            <!-- ============ 锐度 ============ -->
+            <!-- ============ Tab 3：镜头（曲面纠正/距离估算） ============ -->
             <LinearLayout
+                android:id="@+id/picTabLens"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
+                android:orientation="vertical"
+                android:visibility="gone">
 
+                <!-- 曲面纠正（广角/环视桶形畸变矫正） -->
                 <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="锐度"
-                    android:textSize="14sp"
-                    android:textColor="@color/pic_text_primary" />
-
-                <TextView
-                    android:id="@+id/picSharpnessTv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/pic_cyan" />
-            </LinearLayout>
+                    android:text="曲面纠正（270°广角/环视镜头）"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary"
+                    android:letterSpacing="0.04" />
 
-            <com.warkiz.widget.IndicatorSeekBar
-                android:id="@+id/picSharpnessSb"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:isb_max="100"
-                app:isb_min="0"
-                app:isb_progress="0"
-                app:isb_seek_smoothly="true"
-                app:isb_show_indicator="circular_bubble"
-                app:isb_indicator_color="@color/pic_cyan"
-                app:isb_indicator_text_color="@color/pic_text_on_cyan"
-                app:isb_thumb_color="@color/white"
-                app:isb_thumb_size="20dp"
-                app:isb_track_background_color="@color/pic_track_bg"
-                app:isb_track_progress_color="@color/pic_cyan"
-                app:isb_track_progress_size="4dp"
-                app:isb_track_background_size="4dp"
-                app:isb_track_rounded_corners="true" />
-
-            <!-- ============ 对比度 ============ -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
-
-                <TextView
-                    android:layout_width="0dp"
+                <LinearLayout
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="对比度"
-                    android:textSize="14sp"
-                    android:textColor="@color/pic_text_primary" />
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picFisheyeOnBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="开启"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picFisheyeOffBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="关闭"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="纠正强度"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picFisheyeTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="35%"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picFisheyeSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="100"
+                    app:isb_min="0"
+                    app:isb_progress="35"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
 
                 <TextView
-                    android:id="@+id/picContrastTv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/pic_cyan" />
-            </LinearLayout>
+                    android:layout_marginTop="6dp"
+                    android:text="开启后实时矫正广角桶形畸变（画面边缘曲度），仅对 USB 摄像头生效"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
 
-            <com.warkiz.widget.IndicatorSeekBar
-                android:id="@+id/picContrastSb"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                app:isb_max="100"
-                app:isb_min="0"
-                app:isb_progress="50"
-                app:isb_seek_smoothly="true"
-                app:isb_show_indicator="circular_bubble"
-                app:isb_indicator_color="@color/pic_cyan"
-                app:isb_indicator_text_color="@color/pic_text_on_cyan"
-                app:isb_thumb_color="@color/white"
-                app:isb_thumb_size="20dp"
-                app:isb_track_background_color="@color/pic_track_bg"
-                app:isb_track_progress_color="@color/pic_cyan"
-                app:isb_track_progress_size="4dp"
-                app:isb_track_background_size="4dp"
-                app:isb_track_rounded_corners="true" />
-
-            <!-- ============ 饱和度 ============ -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal"
-                android:gravity="center_vertical">
-
+                <!-- 物体距离估算 -->
                 <TextView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:text="饱和度"
-                    android:textSize="14sp"
-                    android:textColor="@color/pic_text_primary" />
-
-                <TextView
-                    android:id="@+id/picSaturationTv"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="0"
-                    android:textSize="14sp"
-                    android:textStyle="bold"
-                    android:textColor="@color/pic_cyan" />
+                    android:layout_marginTop="20dp"
+                    android:text="物体距离估算"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary"
+                    android:letterSpacing="0.04" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picDistOnBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="开启"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picDistOffBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="关闭"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="镜头视场角 FOV"
+                        android:textSize="14sp"
+                        android:textColor="@color/pic_text_primary" />
+
+                    <TextView
+                        android:id="@+id/picFovTv"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="120°"
+                        android:textSize="14sp"
+                        android:textStyle="bold"
+                        android:textColor="@color/pic_cyan" />
+                </LinearLayout>
+
+                <com.warkiz.widget.IndicatorSeekBar
+                    android:id="@+id/picFovSb"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:isb_max="170"
+                    app:isb_min="60"
+                    app:isb_progress="120"
+                    app:isb_seek_smoothly="true"
+                    app:isb_show_indicator="circular_bubble"
+                    app:isb_indicator_color="@color/pic_cyan"
+                    app:isb_indicator_text_color="@color/pic_text_on_cyan"
+                    app:isb_thumb_color="@color/white"
+                    app:isb_thumb_size="20dp"
+                    app:isb_track_background_color="@color/pic_track_bg"
+                    app:isb_track_progress_color="@color/pic_cyan"
+                    app:isb_track_progress_size="4dp"
+                    app:isb_track_background_size="4dp"
+                    app:isb_track_rounded_corners="true" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="按目标像素尺寸与镜头视角估算距摄像头距离(cm)，显示于识别框并叠加进拍照/录像成片"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
             </LinearLayout>
 
-            <com.warkiz.widget.IndicatorSeekBar
-                android:id="@+id/picSaturationSb"
+            <!-- ============ Tab 4：识别（识别框与文字） ============ -->
+            <LinearLayout
+                android:id="@+id/picTabRecognize"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                app:isb_max="100"
-                app:isb_min="0"
-                app:isb_progress="50"
-                app:isb_seek_smoothly="true"
-                app:isb_show_indicator="circular_bubble"
-                app:isb_indicator_color="@color/pic_cyan"
-                app:isb_indicator_text_color="@color/pic_text_on_cyan"
-                app:isb_thumb_color="@color/white"
-                app:isb_thumb_size="20dp"
-                app:isb_track_background_color="@color/pic_track_bg"
-                app:isb_track_progress_color="@color/pic_cyan"
-                app:isb_track_progress_size="4dp"
-                app:isb_track_background_size="4dp"
-                app:isb_track_rounded_corners="true" />
+                android:orientation="vertical"
+                android:visibility="gone">
 
-            <!-- ============ 水下推荐 ============ -->
-            <TextView
-                android:id="@+id/picRecommendBtn"
-                android:layout_width="wrap_content"
-                android:layout_height="44dp"
-                android:layout_marginTop="18dp"
-                android:paddingStart="18dp"
-                android:paddingEnd="18dp"
-                android:gravity="center"
-                android:clickable="true"
-                android:focusable="true"
-                android:text="💧 水下推荐值"
-                android:textSize="14sp"
-                android:textColor="@color/pic_cyan"
-                android:background="@drawable/bg_pic_recommend" />
+                <!-- 识别框与文字 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="识别框与文字"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary"
+                    android:letterSpacing="0.04" />
 
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:text="清澈水域推荐：亮度 +15 · 锐度 60 · 对比度 +20 · 饱和度 +10"
-                android:textSize="12sp"
-                android:textColor="@color/pic_text_secondary" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/picBoxesOnBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="显示"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+
+                    <TextView
+                        android:id="@+id/picBoxesOffBtn"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="10dp"
+                        android:gravity="center"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:text="隐藏"
+                        android:textSize="14sp"
+                        android:textColor="@drawable/selector_pic_mode_text"
+                        android:background="@drawable/selector_pic_mode" />
+                </LinearLayout>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="隐藏后不绘制识别框，识别与录像不受影响"
+                    android:textSize="13sp"
+                    android:textColor="@color/pic_text_secondary" />
+            </LinearLayout>
 
         </LinearLayout>
     </ScrollView>

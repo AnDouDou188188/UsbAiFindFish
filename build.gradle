@@ -43,8 +43,8 @@ ext {
     versionCompiler = 34
     versionTarget = 34
     minSdkVersion = 24
-    versionCode = 1
-    versionNameString = '1.0.0'
+    versionCode = 4
+    versionNameString = '1.0.3'
     javaSourceCompatibility = JavaVersion.VERSION_1_8
     javaTargetCompatibility = JavaVersion.VERSION_1_8
     ndkVersion = '27.0.12077973'

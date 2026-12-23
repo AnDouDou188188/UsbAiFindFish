@@ -1,20 +1,20 @@
 # UsbAiFindFish — AI探鱼 / USB AI Fishing Camera (Android)
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue) ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green) ![Offline](https://img.shields.io/badge/inference-100%25%20on--device-orange)
+![Version](https://img.shields.io/badge/version-1.0.3-blue) ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-green) ![Offline](https://img.shields.io/badge/inference-100%25%20on--device-orange)
 
-> **v1.0.0 首个正式版 / First public release**：以 **USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用——内嵌 libuvc 直开摄像头，系统 USB 授权后即插即用，拔出/插入自动切换，手机前后置摄像头同一界面无缝切换；内置**自训练 21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（水鸟、船只、风筝等水面目标在探鱼语境下同样计入识别与计数，视为鱼群活动信号）；识别到目标**自动告警录像**（提示音 + 录像自动存相册）；另含运动检测自动录像、水深估算、拍照/录像/连拍成片、鸿蒙式三行可折叠 HUD 状态栏（透明度可调）、滑杆与双指捏合变焦、预览四向旋转等实用功能。全部推理在设备本地完成（NCNN + OpenCV，arm64-v8a），无需联网，不依赖云端 · **首启动合规**：先弹《隐私政策》同意弹窗，同意后才申请权限、才初始化崩溃上报（Bugly），不同意则退出应用；USB 摄像头走系统 USB 授权，无需相机权限。
+> **v1.0.3 正式版 / Official release**：以 **USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用——内嵌 libuvc 直开摄像头，系统 USB 授权后即插即用，拔出/插入自动切换，手机前后置摄像头同一界面无缝切换；内置**自训练 27 类淡水鱼识别模型 fishn_640（9.2 MB）** 与 **YOLO26n 80 类通用模型（9.3 MB）**（水鸟、船只、风筝等水面目标在探鱼语境下同样计入识别与计数，视为鱼群活动信号）；识别到目标**自动告警录像**（提示音 + 录像自动存相册）；另含运动检测自动录像、水深估算、拍照/录像/连拍成片、鸿蒙式三行可折叠 HUD 状态栏（透明度可调）、滑杆与双指捏合变焦、预览四向旋转等实用功能。全部推理在设备本地完成（NCNN + OpenCV，arm64-v8a），无需联网，不依赖云端 · **首启动合规**：先弹《隐私政策》同意弹窗，同意后才申请权限、才初始化崩溃上报（Bugly），不同意则退出应用；USB 摄像头走系统 USB 授权，无需相机权限。
 >
-> **v1.0.0 first public release**: an Android fishing app **built around USB underwater fishing cameras (UVC)** — the bundled libuvc opens UVC fish finders directly: plug-and-play after system USB authorization, automatic switching on (un)plug, phone front/rear cameras in the same UI; bundled with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection in the fish-finding context, treated as fish-activity signals); **auto alarm recording** on detection (alert sound + video saved to the gallery); plus motion-triggered recording, water-depth estimation, photo/video/burst capture, a collapsible HarmonyOS-style three-row HUD with adjustable opacity, slider & pinch zoom and four-way preview rotation. All inference runs locally on the device (NCNN + OpenCV, arm64-v8a) — no network, no cloud · **compliant first launch**: a privacy-policy consent dialog appears before anything else — permissions and crash reporting (Bugly) start only after consent, declining exits the app; USB cameras use USB authorization and need no camera permission.
+> **v1.0.3 official release**: an Android fishing app **built around USB underwater fishing cameras (UVC)** — the bundled libuvc opens UVC fish finders directly: plug-and-play after system USB authorization, automatic switching on (un)plug, phone front/rear cameras in the same UI; bundled with a **self-trained 27-class freshwater-fish model fishn_640 (9.2 MB)** and the **YOLO26n 80-class general model (9.3 MB)** (water-surface objects like birds, boats and kites also count toward detection in the fish-finding context, treated as fish-activity signals); **auto alarm recording** on detection (alert sound + video saved to the gallery); plus motion-triggered recording, water-depth estimation, photo/video/burst capture, a collapsible HarmonyOS-style three-row HUD with adjustable opacity, slider & pinch zoom and four-way preview rotation. All inference runs locally on the device (NCNN + OpenCV, arm64-v8a) — no network, no cloud · **compliant first launch**: a privacy-policy consent dialog appears before anything else — permissions and crash reporting (Bugly) start only after consent, declining exits the app; USB cameras use USB authorization and need no camera permission.
 
 <img src="docs/icon_216.png" width="128" alt="AI探鱼 · UsbAiFindFish" />
 
 **中文**
 
-UsbAiFindFish（AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **21 种淡水鱼识别模型**与 **YOLO 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、鸿蒙式三行可折叠 HUD 信息栏、滑杆与双指捏合变焦、预览四向旋转等实用功能。全部推理在设备本地完成，无需联网，不依赖云端。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
+UsbAiFindFish（AI探鱼）是一款**以 USB 水下探鱼摄像头（UVC）为核心**的 Android 智能探鱼应用：USB 探鱼器即插即用（系统 USB 授权后自动打开画面，插入/拔出自动切换，冷启动检测到在位同样自动打开），配合自训练 **27 类淡水鱼识别模型 fishn_640** 与 **YOLO26n 80 类通用模型**（探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数，视为鱼群活动信号），识别到目标可**自动告警录像**（提示音 + 录像存相册）。手机前后置摄像头统一接入同一界面，并提供运动检测自动录像、水深估算、拍照/录像/连拍、鸿蒙式三行可折叠 HUD 信息栏、滑杆与双指捏合变焦、预览四向旋转等实用功能。全部推理在设备本地完成，无需联网，不依赖云端。首次启动先弹《隐私政策》同意弹窗，未同意前不申请任何权限、不启动任何敏感能力。
 
 **English**
 
-UsbAiFindFish is an Android fishing app **built around USB underwater fishing cameras (UVC)**: plug-and-play fish finders (the feed opens right after system USB authorization, auto-switching on plug/unplug and at cold start when present), paired with a **self-trained 21-species freshwater-fish model** and the **YOLO 80-class general model** (water-surface objects like birds, boats and kites also count toward detection and counting in the fish-finding context, treated as fish-activity signals), plus **auto alarm recording** on detection (alert sound + video saved to the gallery). The phone's front/rear cameras live in the same UI, alongside motion-triggered recording, water-depth estimation, photo/video/burst capture, a collapsible three-row HUD, slider & pinch zoom and four-way preview rotation. All inference runs locally on the device; no network or cloud service is required. On first launch a privacy-policy consent dialog appears before anything else; no permission and no sensitive capability starts before consent.
+UsbAiFindFish is an Android fishing app **built around USB underwater fishing cameras (UVC)**: plug-and-play fish finders (the feed opens right after system USB authorization, auto-switching on plug/unplug and at cold start when present), paired with a **self-trained 27-class freshwater-fish model fishn_640** and the **YOLO26n 80-class general model** (water-surface objects like birds, boats and kites also count toward detection and counting in the fish-finding context, treated as fish-activity signals), plus **auto alarm recording** on detection (alert sound + video saved to the gallery). The phone's front/rear cameras live in the same UI, alongside motion-triggered recording, water-depth estimation, photo/video/burst capture, a collapsible three-row HUD, slider & pinch zoom and four-way preview rotation. All inference runs locally on the device; no network or cloud service is required. On first launch a privacy-policy consent dialog appears before anything else; no permission and no sensitive capability starts before consent.
 
 ---
 
@@ -23,14 +23,14 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 | 功能 / Feature | 说明 / Description |
 |---|---|
 | USB 水下探鱼摄像头 / USB underwater camera | **核心功能**：内嵌 libuvc 直开 UVC 摄像头（探鱼器），系统 USB 授权后即插即用；插入/拔出自动切换画面与相机，手机前后置摄像头同一界面无缝切换 / **Core feature**: the bundled libuvc opens UVC fish-finder cameras directly; plug-and-play after system USB authorization; automatic switching on (un)plug, phone front/rear cameras switch seamlessly in the same UI |
-| AI 目标检测 / AI object detection | 双模型可切换：自训练 Fish M（21 种淡水鱼：鲫鱼、鲤鱼、草鱼、鲢鱼、鳙鱼、青鱼、鲶鱼、黑鱼、黄颡鱼、罗非鱼、中华倒刺鲃、江团、马口鱼、翘嘴、溪石斑、泥鳅、白条、鳑鲏、麦穗鱼、虾虎鱼、食蚊鱼）与 YOLO 26M（80 类）；探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数（鱼群活动信号）；识别框 + 计数标签 / Switchable dual models: self-trained Fish M (21 freshwater species) and YOLO 26M (80 classes); in the fish-finding context, water-surface objects like birds, boats and kites also count toward detection and counting (fish-activity signals); boxes + count labels |
+| AI 目标检测 / AI object detection | 双模型可切换：自训练 fishn_640（27 类淡水鱼：鲫鱼、草鱼、鲢鱼、鳙鱼、青鱼、鲶鱼、黑鱼、黄颡鱼、罗非鱼、中华倒刺鲃、四川华鳊、宽鳍鱲、岩原鲤、江团、沙塘鳢、溪石斑、白甲鱼、翘嘴、马口鱼、泥鳅、白条、虾虎鱼、食蚊鱼、鳑鲏、麦穗鱼、鲤鱼、鱼）与 YOLO26n（80 类）；探鱼场景下水鸟、船只、风筝等水面目标同样计入识别与计数（鱼群活动信号）；识别框 + 计数标签 / Switchable dual models: self-trained fishn_640 (27 freshwater classes) and YOLO26n (80 classes); in the fish-finding context, water-surface objects like birds, boats and kites also count toward detection and counting (fish-activity signals); boxes + count labels |
 | 自动告警录像 / Auto alarm recording | 勾选关注类别后，画面中出现该类别自动触发提示音并录像存相册；冷却时间防连续触发；录像时长可设置 / Selected categories trigger an alert sound and a gallery-saved recording automatically; a cooldown prevents bursts; recording duration is configurable |
-| 识别设置 / Detection settings | 模型切换（Fish M / YOLO 26M）、置信度阈值（3%~95%）、类别勾选（全选/清空）、触发录像类别配置 / Model switch (Fish M / YOLO 26M), confidence threshold (3%–95%), category checkboxes (select-all/clear), auto-record category config |
+| 识别设置 / Detection settings | 模型切换（fishn_640 / yolo26n_640）、置信度阈值（3%~95%）、类别勾选（全选/清空）、触发录像类别配置 / Model switch (fishn_640 / yolo26n_640), confidence threshold (3%–95%), category checkboxes (select-all/clear), auto-record category config |
 | 运动检测 / Motion detection | 灵敏度可调；画面运动超阈值时 HUD 标红并自动录像 / Adjustable sensitivity; the HUD highlights and can auto-record when motion exceeds the threshold |
 | 水深估算 / Depth estimation | 入水→触底过程估算水深（水体特征 + 浑浊度等参数） / Estimates depth during the descent (water features + turbidity parameters) |
-| 拍照与录像 / Capture & recording | 拍照、录像、连拍帧序列合成 MP4；快门音跟随系统媒体音量；最近媒体缩略图即拍即显 / Photos, videos, burst frames encoded into MP4; the shutter sound follows the system media volume; the recent-media thumbnail updates instantly |
+| 拍照与录像 / Capture & recording | 拍照、录像、连拍帧序列合成 MP4；成片自动叠加时间与识别框（含距离估算）；快门音跟随系统媒体音量；最近媒体缩略图即拍即显 / Photos, videos, burst frames encoded into MP4; captures are stamped with time and detection boxes (incl. distance estimates); the shutter sound follows the system media volume; the recent-media thumbnail updates instantly |
 | 相册入口 / Gallery | 点击缩略图直接查看最近拍摄成果（内置最近媒体预览） / Tap the thumbnail to review the latest captures (built-in recent-media preview) |
-| 画面调节 / Picture settings | 点击 HUD「画面」胶囊打开：图像增强（关/标准）、识别框显隐、亮度/锐度/对比度/饱和度滑条与水下推荐值一键恢复，拖动即时生效并持久化 / Opened from the HUD Picture pill: image enhancement (off/standard), detection-box visibility, brightness/sharpness/contrast/saturation sliders and a one-tap underwater recommended preset; applies live and persists |
+| 画面调节 / Picture settings | 点击 HUD「画面」胶囊打开：图像增强（关/标准）、曲面纠正（USB 广角/环视镜头畸变矫正，强度可调）、物体距离估算（识别框标注距离 cm，FOV 可调）、识别框显隐、亮度/锐度/对比度/饱和度滑条与水下推荐值一键恢复，拖动即时生效并持久化；「画面」胶囊在有增强/纠正开启时高亮并提示「画面·增强」「画面·纠正」 / Opened from the HUD Picture pill: image enhancement (off/standard), barrel-distortion correction (for wide/fisheye USB lenses, strength adjustable), object distance estimation (distance in cm on detection boxes, FOV adjustable), detection-box visibility, brightness/sharpness/contrast/saturation sliders and a one-tap underwater recommended preset; applies live and persists; the Picture pill highlights and shows 'Enhanced'/'Corrected' state when active |
 | HUD 状态栏 / HUD | 鸿蒙式三行可折叠布局：首行常显「HUD ▾」折叠徽标 + 透明度滑条（小圆点 thumb）；第二行摄像头源胶囊（USB/后置/前置）整行均分；第三行 YOLO 模型 chip（名称前不带 ✓/✗ 符号）与「画面」胶囊各占半行；点徽标折叠仅留首行；展开时展示识别统计、运动/水深行与消息提示；透明度持久化 / HarmonyOS-style three-row collapsible layout: a persistent first row with the "HUD ▾" fold badge and an opacity slider; an evenly distributed camera-source pill row (USB/rear/front); a third row splitting the YOLO model chip (no ✓/✗ prefix) and the Picture pill; tapping the badge collapses to the first row; detection stats, motion/depth rows and messages show when expanded; opacity persists |
 | 变焦与画面旋转 / Zoom & rotation | 滑杆变焦 + 双指捏合变焦（USB 原生中心裁剪 / 手机 Camera2 硬件裁剪）；预览四向旋转（水平/竖直/倒转/反向），旋转状态持久化，重启与重开相机自动恢复一致 / Slider and pinch zoom (native center-crop on USB, Camera2 hardware crop on phone); four-way preview rotation (landscape/portrait/inverted/reversed), persisted and restored across restarts and camera reopen |
 | 折叠屏与窗口切换 / Foldable & window switching | 折叠/展开（Activity 重建）后自动恢复原相机源并重新授权连接——USB 走 USBMonitor 回放、手机摄像头恢复前后置，不重复打开相机，切回前台画面不中断 / After a fold/unfold (activity recreation) the previous camera source is restored and re-authorized automatically — USB via USBMonitor replay, phone front/rear restored — without opening the camera twice and without interrupting the feed on return |
@@ -45,8 +45,8 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 
 | 模型 / Model | 格式 / Format | 大小 / Size | 用途 / Purpose |
 |---|---|---|---|
-| fishm_640 | NCNN | 36 MB | 淡水鱼检测，21 种（鲫鱼、鲤鱼、草鱼、鲢鱼、鳙鱼、青鱼、鲶鱼、黑鱼、黄颡鱼、罗非鱼、中华倒刺鲃、江团、马口鱼、翘嘴、溪石斑、泥鳅、白条、鳑鲏、麦穗鱼、虾虎鱼、食蚊鱼）/ Freshwater-fish detection, 21 species |
-| yolo26m_640 | NCNN | 78 MB | 通用目标检测，80 类（人/车/动物/日用品等，COCO 类别）/ General object detection, 80 classes (people, vehicles, animals, everyday items — COCO) |
+| fishn_640 | NCNN | 9.2 MB | 淡水鱼检测，27 类（鲫鱼、草鱼、鲢鱼、鳙鱼、青鱼、鲶鱼、黑鱼、黄颡鱼、罗非鱼、中华倒刺鲃、四川华鳊、宽鳍鱲、岩原鲤、江团、沙塘鳢、溪石斑、白甲鱼、翘嘴、马口鱼、泥鳅、白条、虾虎鱼、食蚊鱼、鳑鲏、麦穗鱼、鲤鱼、鱼）/ Freshwater-fish detection, 27 classes |
+| yolo26n_640 | NCNN | 9.3 MB | 通用目标检测，80 类（人/车/动物/日用品等，COCO 类别）/ General object detection, 80 classes (people, vehicles, animals, everyday items — COCO) |
 
 ### 目标检测流水线 / Object-Detection Pipeline
 
@@ -85,20 +85,20 @@ UsbAiFindFish is an Android fishing app **built around USB underwater fishing ca
 
 **中文**
 
-1. 从 [Releases](https://github.com/AnDouDou188188/UsbAiFindFish/releases) 下载最新的 `UsbAiFindFish_v1.0.0.apk`（已签名）。
+1. 从 [Releases](https://github.com/AnDouDou188188/UsbAiFindFish/releases) 下载最新的 `UsbAiFindFish_v1.0.3.apk`（已签名）。
 2. 将 apk 发送到手机，用系统文件管理器点击安装（需允许"安装未知来源应用"）；或连接电脑后执行：
    ```
-   adb install -r UsbAiFindFish_v1.0.0.apk
+   adb install -r UsbAiFindFish_v1.0.3.apk
    ```
 3. 系统要求：Android 8.0（API 24）及以上，arm64-v8a 设备。
 4. 首次使用：启动后先阅读并同意《隐私政策》→ 授予相机/麦克风权限（Android 9 及以下另需存储权限；Android 10+ 通过系统媒体库保存，无需存储权限）→ 插入 USB 摄像头，在系统对话框中允许 USB 访问。
 
 **English**
 
-1. Download the latest signed `UsbAiFindFish_v1.0.0.apk` from [Releases](https://github.com/AnDouDou188188/UsbAiFindFish/releases).
+1. Download the latest signed `UsbAiFindFish_v1.0.3.apk` from [Releases](https://github.com/AnDouDou188188/UsbAiFindFish/releases).
 2. Send the apk to the phone and install it from the file manager ("install from unknown sources" must be allowed); or with a computer attached:
    ```
-   adb install -r UsbAiFindFish_v1.0.0.apk
+   adb install -r UsbAiFindFish_v1.0.3.apk
    ```
 3. Requires Android 8.0 (API 24) or later, arm64-v8a devices.
 4. First use: accept the privacy policy → grant camera/microphone permissions (storage permission additionally on Android 9 and below; on Android 10+ media is saved via MediaStore with no storage permission needed) → plug in the USB camera and allow USB access in the system dialog.
@@ -179,7 +179,7 @@ libuvc/src/main/
 │   ├── UVCPreview.cpp         # 预览、检测线程、绘制叠加、变焦/增强
 │   ├── yolo.cpp               # NCNN 目标检测（letterbox + NMS）
 │   └── Android.mk
-└── assets/                    # 内置模型（fishm_640 / yolo26m_640）+ 水印字体
+└── assets/                    # 内置模型（fishn_640 27 类 / yolo26n_640 80 类）+ 水印字体
 libnative/                     # 原生辅助库（aar）
 indicatorseekbar/              # 滑杆控件
 docs/                          # 隐私政策、真机截图与图标

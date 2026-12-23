@@ -1,6 +1,9 @@
 package com.ayf.demo
 
 import android.Manifest.permission.*
+import android.content.Intent
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -9,6 +12,8 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.PermissionChecker
 import androidx.fragment.app.Fragment
 import com.gyf.immersionbar.ImmersionBar
+import com.ayf.ausbc.utils.CameraUtils
+import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.ToastUtils
 import com.ayf.ausbc.utils.Utils
 import com.ayf.demo.databinding.ActivityMainBinding
@@ -17,6 +22,11 @@ import com.ayf.demo.databinding.ActivityMainBinding
  * 应用主界面（容器 Activity）
  * ================================================================
  * ★ 职责：承载 [DemoFragment]（相机预览 + AI 识别主界面）；
+ * ★ USB 插入唤起：manifest 中声明了 USB_DEVICE_ATTACHED 过滤器（singleTask），
+ *   插入摄像头时系统直接拉起/复用本实例（不经 SplashActivity），
+ *   由 [DemoFragment.onUsbAttachWake] 自动切到 USB 源并在 HUD 提示连接进度；
+ * ★ 隐私合规：隐私政策未同意时（如 USB 插入直接拉起本页）转交 [SplashActivity]
+ *   展示启动图与同意弹窗，同意前不申请权限；
  * ★ 权限：首次进入时按需申请相机/麦克风（存储已改为 MediaStore，无需申请）；
  * ★ 常亮：onStart 持有 WakeLock，避免预览/录像时锁屏，onStop 释放。
  * ================================================================
@@ -25,9 +35,19 @@ class MainActivity : AppCompatActivity() {
     private var mWakeLock: PowerManager.WakeLock? = null
     private var immersionBar: ImmersionBar? = null
     private lateinit var viewBinding: ActivityMainBinding
+    /** 本次进入/唤起是否来自 USB 摄像头插入（传递给 DemoFragment，用于强制切到 USB 源并打开） */
+    private var mFromUsbAttach = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // ★ 上架合规：隐私政策未同意时不得进入主界面（如 USB 摄像头插入直接拉起本页），
+        //   转交 SplashActivity 展示启动图与隐私政策同意弹窗，同意后再正常进入主界面
+        if (!PrivacyConsent.isAgreed(this)) {
+            startActivity(Intent(this, SplashActivity::class.java))
+            finish()
+            return
+        }
+        mFromUsbAttach = isUsbCameraAttachIntent(intent)
         setStatusBar()
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(viewBinding.root)
@@ -36,7 +56,64 @@ class MainActivity : AppCompatActivity() {
         //   DemoFragment（各自持有 USBMonitor/USB attach watcher）短暂并存，USB 事件被
         //   重复处理，表现为授权弹窗重复、预览反复重连。
         if (savedInstanceState == null) {
-            replaceDemoFragment(DemoFragment())
+            replaceDemoFragment(newDemoFragment())
+        }
+    }
+
+    /**
+     * USB 摄像头插入唤起时（本页为 singleTask，系统复用现有实例）回调：
+     * 不重建 Activity/Fragment，只通知已有 DemoFragment 切到 USB 源并打开预览；
+     * 若 Fragment 尚未创建（权限弹窗中），标记会由后续创建时自动携带。
+     */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isUsbCameraAttachIntent(intent)) {
+            mFromUsbAttach = true
+            val fragment = supportFragmentManager.findFragmentById(R.id.fragment_container) as? DemoFragment
+            if (fragment != null) {
+                fragment.onUsbAttachWake()
+            }
+        }
+    }
+
+    /**
+     * 判断 Intent 是否来自 USB 摄像头插入唤醒。
+     *
+     * ★ 系统 USB_DEVICE_ATTACHED 广播会携带 UsbManager.EXTRA_DEVICE，
+     *   这里用 [CameraUtils.isUsbCamera] 再校验一次：扩展坞/键鼠等非 UVC 设备
+     *   也可能命中 manifest 过滤器，必须过滤，避免误切 USB 源/闪提示。
+     *   无法取出设备信息时保守按摄像头处理（至少让 HUD 提示连接进度）。
+     */
+    private fun isUsbCameraAttachIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        if (intent.getBooleanExtra(EXTRA_FROM_USB_ATTACH, false)) return true
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            val device = getUsbDeviceExtra(intent)
+            val isCamera = device == null || CameraUtils.isUsbCamera(device)
+            Logger.i(
+                TAG,
+                "usb attach intent: device=${device?.deviceName} (${device?.vendorId}/${device?.productId}) isCamera=$isCamera"
+            )
+            return isCamera
+        }
+        return false
+    }
+
+    /** 兼容各 Android 版本读取 Intent 中的 UsbDevice 额外数据 */
+    private fun getUsbDeviceExtra(intent: Intent): UsbDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    }
+
+    /** 构造携带 USB 唤起标记的 DemoFragment（权限授予后重建时同样不丢失标记） */
+    private fun newDemoFragment(): DemoFragment = DemoFragment().apply {
+        arguments = Bundle().apply {
+            putBoolean(EXTRA_FROM_USB_ATTACH, mFromUsbAttach)
         }
     }
 
@@ -120,7 +197,7 @@ class MainActivity : AppCompatActivity() {
                     ToastUtils.show(R.string.permission_tip)
                     return
                 }
-                replaceDemoFragment(DemoFragment())
+                replaceDemoFragment(newDemoFragment())
             }
             else -> {
             }
@@ -146,6 +223,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val TAG = "MainActivity"
         private const val REQUEST_CAMERA = 0
+        /** 传递给 DemoFragment 的参数：本次进入/唤起来自 USB 摄像头插入 */
+        const val EXTRA_FROM_USB_ATTACH = "extra_from_usb_attach"
     }
 }

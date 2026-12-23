@@ -102,7 +102,7 @@
                     android:layout_width="0dp"
                     android:layout_height="48dp"
                     android:layout_weight="1"
-                    android:text="yolo26m_640"
+                    android:text="yolo26n_640"
                     android:textSize="15sp"
                     android:textColor="@color/pic_text_primary"
                     android:gravity="center_vertical"

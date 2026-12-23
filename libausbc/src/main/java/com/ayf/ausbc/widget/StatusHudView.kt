@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -52,9 +53,15 @@ class StatusHudView @JvmOverloads constructor(
     // ★ 上架合规（华为审核可读性）：次要文字由 10sp 提升到 11sp，避免过小字体被判不可读
     private val textSizeSmall = 11f * scaledDensity
 
+    // ★ YOLO 结果网格：两列布局、最多 3 行（6 格），识别多目标时不再每类占一行把 HUD 拉长
+    private val yoloRowH = textSizePx * 1.5f
+    private val yoloColGap = 12f * density
+    private val yoloMaxCells = 6
+
     private val lineGap = 6f * density
     private val dotLabelGap = 8f * density
-    private val cardRadius = 8f * density
+    // ★ 美化：卡片圆角 8→14dp，大圆角玻璃质感更现代
+    private val cardRadius = 14f * density
     private val sectionGap = 8f * density
     private val dividerHeight = 1f * density
 
@@ -64,25 +71,38 @@ class StatusHudView @JvmOverloads constructor(
     private val camBadgeGap = 8f * density
 
     // YOLO chip（跟摄像头胶囊视觉语言一致：开=彩色实心，关=灰色描边）
-    private val statusRowH = 22f * density
-    private val chipH = 20f * density
+    // ★ 按钮尺寸统一：chip 20→26dp、行高 22→30dp（原偏小难点按，加大后与 28dp 摄像头胶囊协调，仍不占过多空间）
+    private val statusRowH = 30f * density
+    // ★ 美化：chip 26→28dp，与摄像头分段控件同高，行内更整齐
+    private val chipH = 28f * density
     private val chipPadH = 8f * density
     private val chipDotR = 3f * density
     private val chipDotGap = 5f * density
     private val chipGap = 8f * density           // chip 之间
     private val chipSliderGap = 14f * density    // chip 和滑块之间
+    // ★ 美化版 chip：左侧矢量图标（准星 / 调节杆），图标 + 文字整体居中
+    private val chipIconR = 4.5f * density
+    private val chipIconGap = 5f * density
+    private val picIconW = 10f * density
 
-    // 透明度滑块（64dp 长 + 扁平 + 小三层次 thumb，对齐鸿蒙 Slider blockSize 8dp）
+    // ★ 美化版亮度（透明度）滑条：太阳图标 + 渐变轨道 + 发光 thumb + 百分比胶囊
     private val alphaSliderBarW = 64f * density
-    private val alphaSliderBarH = 3f * density
-    private val alphaSliderThumbInnerR = 3f * density
-    private val alphaSliderThumbRingR = 4.5f * density
-    private val alphaSliderThumbHaloR = 6f * density
+    private val alphaSliderBarH = 4f * density
+    private val alphaSliderThumbInnerR = 3.5f * density
+    private val alphaSliderThumbRingR = 5.5f * density
+    private val alphaSliderThumbHaloR = 8f * density
     private val alphaSliderGap = 6f * density
+    private val alphaSliderSunD = 12f * density
+    private val alphaSliderSunGap = 6f * density
+    private val alphaPctChipH = 18f * density
+    private val alphaPctChipPadH = 5f * density
 
-    // ★ HUD 折叠徽标（对齐鸿蒙 TopHudView：“HUD ▾/▸”胶囊，点击折叠/展开）
+    // ★ HUD 折叠徽标（对齐鸿蒙 TopHudView：“HUD + chevron”胶囊，点击折叠/展开）
     private val hudBadgePadH = 5f * density
     private val hudBadgeGap = 8f * density
+    // ★ 美化：自绘 chevron 替代 ▾/▸ 字符，避免字体渲染粗糙
+    private val hudChevronW = 8f * density
+    private val hudChevronGap = 4f * density
 
     private val maxCardWidth = screenWidthPx * 0.92f
     private val minCardWidth = screenWidthPx * 0.85f
@@ -141,16 +161,16 @@ class StatusHudView @JvmOverloads constructor(
         textSize = 12f * scaledDensity
         typeface = Typeface.DEFAULT_BOLD
     }
-    // ★ chip 文字：12sp，比 YOLO 列表稍大，可读性更好
+    // ★ chip 文字：13sp，与加大后的 chip 高度（26dp）匹配，可读性更好
     private val chipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFE0E0E0.toInt()
-        textSize = 12f * scaledDensity
+        textSize = 13f * scaledDensity
         typeface = Typeface.DEFAULT_BOLD
     }
-    // ★ HUD 折叠徽标文字：9sp 白字（对齐鸿蒙 HUD 徽标）
+    // ★ HUD 折叠徽标文字：11sp 白字（原 9sp 过小，提升可读性）
     private val hudBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
-        textSize = 9f * scaledDensity
+        textSize = 11f * scaledDensity
         typeface = Typeface.DEFAULT_BOLD
     }
     private val hudBadgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -159,6 +179,17 @@ class StatusHudView @JvmOverloads constructor(
         strokeWidth = 1f * density
         color = 0x8C00E5FF.toInt()
     }
+    // ★ 美化：矢量图标（准星/调节杆/太阳/chevron）描边笔 + 胶囊顶部高光笔
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f * density
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glossPath = Path()
+    // ★ 专用渐变笔：只挂 shader 从不 setColor（setColor 会改 paint.alpha，使 shader 颜色被二次乘 alpha 变暗）
+    private val gradientPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
     private val cardRect = RectF()
     private val barRect = RectF()
@@ -188,6 +219,27 @@ class StatusHudView @JvmOverloads constructor(
     var onShowPictureSettings: (() -> Unit)? = null
     private val pictureChipRect = RectF()
     private var mPendingPictureChip = false
+    /** ★ 画面增强模式是否开启（「画面」胶囊简要提示：画面·增强） */
+    var pictureEnhanceOn: Boolean = false
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+    /** ★ 曲面纠正是否开启（「画面」胶囊简要提示：画面·纠正） */
+    var pictureFisheyeOn: Boolean = false
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
+    /** ★ 去水增强是否开启（「画面」胶囊简要提示：画面·去水） */
+    var pictureWaterRemoveOn: Boolean = false
+        set(v) {
+            if (field == v) return
+            field = v
+            invalidate()
+        }
 
     private val alphaSliderBarRect = RectF()
     private val alphaSliderTouchRect = RectF()
@@ -248,7 +300,7 @@ class StatusHudView @JvmOverloads constructor(
             requestLayout(); invalidate()
         }
 
-    /** ★ 当前识别模型名（如 yolo26m / fishm，已去掉 _640 分辨率后缀）：
+    /** ★ 当前识别模型名（如 yolo26n / fishn，已去掉 _640 分辨率后缀）：
      *  显示在 YOLO chip 上（对齐鸿蒙 HUD 徽标显示真实模型名的交互） */
     var yoloModelName: String = ""
         set(v) {
@@ -301,9 +353,10 @@ class StatusHudView @JvmOverloads constructor(
     private fun updateCardPaintShader() {
         val topA = (cardAlpha * 255).toInt().coerceIn(0, 255)
         val botA = ((cardAlpha - 0.06f).coerceAtLeast(MIN_CARD_ALPHA) * 255).toInt().coerceIn(0, 255)
+        // ★ 美化：背景渐变偏深蓝灰（#131A24 → #0A0F16），玻璃质感更通透
         cardPaint.shader = LinearGradient(
             0f, 0f, 0f, 400f * density,
-            intArrayOf((topA shl 24) or 0x111519, (botA shl 24) or 0x0A0E14),
+            intArrayOf((topA shl 24) or 0x131A24, (botA shl 24) or 0x0A0F16),
             null, Shader.TileMode.CLAMP
         )
     }
@@ -508,14 +561,17 @@ class StatusHudView @JvmOverloads constructor(
     // ============================================================
     // 宽度计算
     // ============================================================
-    private fun hudBadgeText(): String = if (collapsed) "HUD ▸" else "HUD ▾"
+    /** HUD 徽标文本（chevron 由 drawHudChevron 矢量绘制，不再依赖 ▾/▸ 字符） */
+    private fun hudBadgeText(): String = "HUD"
 
     private fun hudBadgeWidth(): Float =
-        hudBadgeTextPaint.measureText(hudBadgeText()) + hudBadgePadH * 2
+        hudBadgeTextPaint.measureText(hudBadgeText()) + hudBadgePadH * 2 +
+            hudChevronGap + hudChevronW
 
     private fun alphaSliderTotalWidth(): Float {
         val pctTextW = smallTextPaint.measureText("100%")
-        return alphaSliderBarW + alphaSliderGap + pctTextW
+        return alphaSliderSunD + alphaSliderSunGap + alphaSliderBarW + alphaSliderGap +
+            (pctTextW + alphaPctChipPadH * 2)
     }
 
     // ============================================================
@@ -540,21 +596,13 @@ class StatusHudView @JvmOverloads constructor(
             if (rowW > desiredWidth) desiredWidth = rowW
         }
 
-        if (yoloEnabled && !isMessageMode && !collapsed) {
-            val items = parseYoloItems(yoloData)
-            for (item in items) {
-                val w = padH * 2 + dotRadius * 2 + dotLabelGap +
-                        namePaint.measureText(item.name) + 100f * density
-                if (w > desiredWidth) desiredWidth = w
-            }
-        }
-
         if (isMessageMode && !collapsed) {
             val raw = message!!
             val maxLineW = raw.split("\n").maxOfOrNull { textPaint.measureText(it) } ?: 0f
             val msgW = maxLineW + padH * 2
             if (msgW > desiredWidth) desiredWidth = msgW
         }
+        // ★ YOLO 结果改为两列网格（名字超宽截断），不再按类别名长度撑宽卡片
 
         desiredWidth = desiredWidth.coerceIn(minCardWidth, maxCardWidth)
 
@@ -587,10 +635,10 @@ class StatusHudView @JvmOverloads constructor(
                     if (items.isEmpty()) {
                         contentHeight += textSizePx * 1.35f
                     } else {
-                        for (i in items.indices) {
-                            contentHeight += textSizePx * 1.35f
-                            if (i < items.size - 1) contentHeight += lineGap * 0.5f
-                        }
+                        // ★ 两列网格高度：最多 3 行（6 格），超出合并为 "…共N类"
+                        val cells = minOf(items.size, yoloMaxCells)
+                        val rows = (cells + 1) / 2
+                        contentHeight += rows * yoloRowH
                     }
                 }
             }
@@ -662,90 +710,128 @@ class StatusHudView @JvmOverloads constructor(
     }
 
     // ============================================================
-    // 第 1 行（常显）：HUD 折叠徽标（左） + 透明度滑条（右）——对齐鸿蒙第一行
+    // 第 1 行（常显）：HUD 折叠徽标（左） + 亮度（透明度）滑条（右）
+    // ★ 美化：徽标改渐变青胶囊 + 矢量 chevron；滑条改 太阳图标 + 渐变轨道 + 发光 thumb + 百分比胶囊
     // ============================================================
     private fun drawTopRow(canvas: Canvas, W: Float, startTop: Float): Float {
         val centerY = startTop + camBadgeH / 2f
 
-        // ── 左：HUD 折叠徽标（点击折叠/展开，对齐鸿蒙 TopHudView 的 HUD 徽标） ──
+        // ── 左：HUD 折叠徽标（渐变青胶囊 + 自绘 chevron，点击折叠/展开） ──
         val badgeText = hudBadgeText()
         val badgeTextW = hudBadgeTextPaint.measureText(badgeText)
-        val badgeW = badgeTextW + hudBadgePadH * 2
+        val badgeW = badgeTextW + hudBadgePadH * 2 + hudChevronGap + hudChevronW
         hudBadgeRect.set(padH, startTop, padH + badgeW, startTop + camBadgeH)
-        hudBadgeBgPaint.color = if (mPendingHudToggle) 0x5500E5FF else 0x3800E5FF
-        canvas.drawRoundRect(hudBadgeRect, camBadgeH / 2f, camBadgeH / 2f, hudBadgeBgPaint)
-        canvas.drawRoundRect(hudBadgeRect, camBadgeH / 2f, camBadgeH / 2f, hudBadgeStrokePaint)
+        badgeRect.set(hudBadgeRect)
+        val badgeR = camBadgeH / 2f
+        hudBadgeBgPaint.shader = LinearGradient(
+            padH, startTop, padH, startTop + camBadgeH,
+            if (mPendingHudToggle) 0x6600E5FF else 0x4D00E5FF,
+            if (mPendingHudToggle) 0x4000B8D9 else 0x2600B8D9,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(badgeRect, badgeR, badgeR, hudBadgeBgPaint)
+        hudBadgeBgPaint.shader = null
+        drawTopGloss(canvas, badgeRect, badgeR, 0x40FFFFFF)
+        canvas.drawRoundRect(badgeRect, badgeR, badgeR, hudBadgeStrokePaint)
+        hudBadgeTextPaint.color = 0xFFFFFFFF.toInt()
         drawTextVCenter(canvas, badgeText, padH + hudBadgePadH, centerY, hudBadgeTextPaint)
+        // chevron 箭头：展开 ▾ / 折叠 ▸
+        val chevCx = padH + hudBadgePadH + badgeTextW + hudChevronGap + hudChevronW / 2f
+        drawHudChevron(canvas, chevCx, centerY, collapsed)
 
-        // ── 右：透明度滑条 ──
+        // ── 右：亮度（透明度）滑条 ──
         val sliderRight = W - padH
-        val sliderLeft = sliderRight - alphaSliderTotalWidth()
-        drawAlphaSlider(canvas, sliderLeft, sliderRight, centerY)
+        val pctChipW = smallTextPaint.measureText("100%") + alphaPctChipPadH * 2
+        val pctLeft = sliderRight - pctChipW
+        val barRight = pctLeft - alphaSliderGap
+        val barLeft = barRight - alphaSliderBarW
+        val sunCx = barLeft - alphaSliderSunGap - alphaSliderSunD / 2f
+        drawSunIcon(canvas, sunCx, centerY, alphaSliderSunD / 2f)
+        drawAlphaSlider(canvas, barLeft, barRight, centerY)
+        // 百分比小胶囊
+        val pctText = "${(cardAlpha * 100).toInt()}%"
+        val pctTextW = smallTextPaint.measureText(pctText)
+        badgeRect.set(pctLeft, centerY - alphaPctChipH / 2f, sliderRight, centerY + alphaPctChipH / 2f)
+        badgeBgPaint.shader = null
+        badgeBgPaint.color = 0x24FFFFFF
+        canvas.drawRoundRect(badgeRect, alphaPctChipH / 2f, alphaPctChipH / 2f, badgeBgPaint)
+        smallTextPaint.color = 0xFFDDE3EC.toInt()
+        drawTextVCenter(canvas, pctText, pctLeft + (pctChipW - pctTextW) / 2f, centerY, smallTextPaint)
+        // 热区：覆盖太阳图标到百分比胶囊
+        alphaSliderTouchRect.set(
+            sunCx - alphaSliderSunD / 2f - 4f * density, centerY - 16f * density,
+            sliderRight, centerY + 16f * density
+        )
 
         return startTop + camBadgeH + lineGap
     }
 
     // ============================================================
-    // 第 2 行（展开时）：摄像头源胶囊——SpaceEvenly 平分整行（对齐鸿蒙折叠区相机行）
+    // 第 2 行（展开时）：摄像头源分段控件（iOS Segmented 风格）
+    // ★ 美化：整条暗色轨道 + 等分选中段青色渐变滑块 + 顶部高光，替代旧版分散小胶囊
     // ============================================================
     private fun drawCameraRow(canvas: Canvas, W: Float, startTop: Float): Float {
+        val count = cameraSources.size
+        if (count == 0) return startTop
         val centerY = startTop + camBadgeH / 2f
+        val trackLeft = padH
+        val trackRight = W - padH
+        val trackW = trackRight - trackLeft
+        val trackR = camBadgeH / 2f
 
-        // 各胶囊总宽（含最小间距）
-        var totalW = 0f
+        // 轨道：半透明暗底 + 细描边
+        badgeRect.set(trackLeft, startTop, trackRight, startTop + camBadgeH)
+        badgeBgPaint.shader = null
+        badgeBgPaint.color = 0x14FFFFFF
+        canvas.drawRoundRect(badgeRect, trackR, trackR, badgeBgPaint)
+        camBadgeStrokePaint.color = 0x24FFFFFF
+        canvas.drawRoundRect(badgeRect, trackR, trackR, camBadgeStrokePaint)
+        camBadgeStrokePaint.color = 0xAAFFFFFF.toInt()
+
+        val innerPad = 2f * density
+        val segW = (trackW - innerPad * 2) / count
+        val segTop = startTop + innerPad
+        val segBottom = startTop + camBadgeH - innerPad
+        val segR = (segBottom - segTop) / 2f
+        camBadgeTextPaint.typeface = Typeface.DEFAULT_BOLD
+
         for ((idx, label) in cameraSources.withIndex()) {
-            val labelW = camBadgeTextPaint.measureText(label)
-            val bW = camBadgeH + camBadgePadH * 2 + labelW
-            totalW += bW
-            if (idx < cameraSources.size - 1) totalW += camBadgeGap
-        }
-
-        val availW = W - padH * 2
-        // ★ SpaceEvenly 语义：两端与胶囊间均匀分布；空间不足时退回最小间距并居中
-        val evenSpace = (availW - totalW) / (cameraSources.size + 1)
-        val space = evenSpace.coerceAtLeast(camBadgeGap)
-        var x = if (evenSpace >= camBadgeGap) {
-            padH + evenSpace
-        } else {
-            padH + ((availW - totalW) / 2f)
-        }
-
-        for ((idx, label) in cameraSources.withIndex()) {
+            val segLeft = trackLeft + innerPad + idx * segW
+            val segRight = segLeft + segW
             val isActive = idx == currentSourceIndex
             val isPressed = idx == mPendingSourceIndex
 
-            val labelW = camBadgeTextPaint.measureText(label)
-            val bW = camBadgeH + camBadgePadH * 2 + labelW
-            val left = x
-            val right = x + bW
-            badgeRect.set(left, startTop, right, startTop + camBadgeH)
+            // 点击热区：按等分区间（每段含缝隙），比旧版自然宽度胶囊更好点
+            sourceHitRects.add(
+                RectF(
+                    trackLeft + idx * (trackW / count), startTop,
+                    trackLeft + (idx + 1) * (trackW / count), startTop + camBadgeH
+                )
+            )
 
             if (isActive) {
-                // ★ 统一鸿蒙青：选中胶囊青色实底 + 深色文字（与"画面"pill、设置 chip 一致）
-                val activeColor = 0xFF00E5FF.toInt()
-                badgeBgPaint.color = if (isPressed) {
-                    (activeColor and 0x00FFFFFF) or 0xCC000000.toInt()
-                } else activeColor
-                canvas.drawRoundRect(badgeRect, camBadgeH / 2f, camBadgeH / 2f, badgeBgPaint)
-                canvas.drawRoundRect(badgeRect, camBadgeH / 2f, camBadgeH / 2f, camBadgeStrokePaint)
-
-                camBadgeTextPaint.color = 0xFF0A0C10.toInt()
-                drawTextVCenter(canvas, label, left + (bW - labelW) / 2f, centerY, camBadgeTextPaint)
+                // 选中段：青色渐变滑块 + 顶部高光 + 深色粗字
+                badgeRect.set(segLeft, segTop, segRight, segBottom)
+                gradientPaint.shader = LinearGradient(
+                    0f, segTop, 0f, segBottom,
+                    if (isPressed) 0xFF29D8F2.toInt() else 0xFF3DEBFF.toInt(),
+                    0xFF00BEE0.toInt(),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRoundRect(badgeRect, segR, segR, gradientPaint)
+                gradientPaint.shader = null
+                drawTopGloss(canvas, badgeRect, segR, 0x38FFFFFF)
+                camBadgeTextPaint.color = 0xFF04141B.toInt()
+                val labelW = camBadgeTextPaint.measureText(label)
+                drawTextVCenter(canvas, label, segLeft + (segW - labelW) / 2f, centerY, camBadgeTextPaint)
             } else {
-                badgeBgPaint.color = if (isPressed) 0x44FFFFFF else 0x22FFFFFF
-                canvas.drawRoundRect(badgeRect, camBadgeH / 2f, camBadgeH / 2f, badgeBgPaint)
-
-                dotPaint.color = 0xFF6E7681.toInt()
-                canvas.drawCircle(left + camBadgeH / 2f, centerY, dotRadius * 1.0f, dotPaint)
-
-                camBadgeTextPaint.color = 0xFFB0B6C0.toInt()
-                drawTextVCenter(canvas, label, left + camBadgeH / 2f + dotRadius * 1.8f, centerY, camBadgeTextPaint)
+                // 未选段：纯文字居中（去掉旧版小圆点，更干净）
+                camBadgeTextPaint.color = 0xFF8E96A3.toInt()
+                val labelW = camBadgeTextPaint.measureText(label)
+                drawTextVCenter(canvas, label, segLeft + (segW - labelW) / 2f, centerY, camBadgeTextPaint)
             }
-
-            sourceHitRects.add(RectF(left, startTop, right, startTop + camBadgeH))
-            x += bW + space
         }
-
+        camBadgeTextPaint.color = 0xFFFFFFFF.toInt()
         return startTop + camBadgeH + lineGap
     }
 
@@ -771,9 +857,9 @@ class StatusHudView @JvmOverloads constructor(
     }
 
     /**
-     * ★ YOLO 开关胶囊（对齐鸿蒙：名称前不再显示 ✓/✗ 前缀）：
-     *   开：青色实底 + 深色文字 + 白色高光描边
-     *   关：半透明灰底 + 灰色文字 + 灰色描边
+     * ★ YOLO 开关胶囊（美化版）：
+     *   开：青色渐变实底 + 顶部高光 + 白描边，深色准星图标 + 深色文字
+     *   关：半透明暗底 + 细描边 + 灰字灰图标
      */
     private fun drawStatusChip(
         canvas: Canvas,
@@ -783,56 +869,106 @@ class StatusHudView @JvmOverloads constructor(
         enabled: Boolean,
         pressed: Boolean
     ) {
-        val alphaMul = if (pressed) 0.6f else 1f
+        val alphaMul = if (pressed) 0.72f else 1f
         val chipTop = centerY - chipH / 2f
         val chipBottom = centerY + chipH / 2f
+        val radius = chipH / 2f
 
-        // 1) 背景
         badgeRect.set(left, chipTop, right, chipBottom)
         if (enabled) {
-            badgeBgPaint.color = applyAlpha(0xFF00E5FF.toInt(), alphaMul)
-            canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, badgeBgPaint)
-            camBadgeStrokePaint.color = applyAlpha(0xAAFFFFFF.toInt(), alphaMul)
-            canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, camBadgeStrokePaint)
+            gradientPaint.shader = LinearGradient(
+                0f, chipTop, 0f, chipBottom,
+                applyAlpha(0xFF3DEBFF.toInt(), alphaMul),
+                applyAlpha(0xFF00BEE0.toInt(), alphaMul),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRoundRect(badgeRect, radius, radius, gradientPaint)
+            gradientPaint.shader = null
+            drawTopGloss(canvas, badgeRect, radius, applyAlpha(0x40FFFFFF, alphaMul))
+            camBadgeStrokePaint.color = applyAlpha(0x66FFFFFF, alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, camBadgeStrokePaint)
             camBadgeStrokePaint.color = 0xAAFFFFFF.toInt()
-            chipTextPaint.color = applyAlpha(0xFF0A0C10.toInt(), alphaMul)
+            chipTextPaint.color = applyAlpha(0xFF07161F.toInt(), alphaMul)
+            iconPaint.color = applyAlpha(0xFF07161F.toInt(), alphaMul)
         } else {
-            badgeBgPaint.color = applyAlpha(0x22FFFFFF, alphaMul)
-            canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, badgeBgPaint)
-            statusStrokePaint.color = applyAlpha(0xFF6E7681.toInt(), alphaMul)
-            canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, statusStrokePaint)
+            badgeBgPaint.shader = null
+            badgeBgPaint.color = applyAlpha(0x14FFFFFF, alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, badgeBgPaint)
+            statusStrokePaint.color = applyAlpha(0x806E7681.toInt(), alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, statusStrokePaint)
             statusStrokePaint.color = 0xFF6E7681.toInt()
-            chipTextPaint.color = applyAlpha(0xFF9CA3AF.toInt(), alphaMul)
+            chipTextPaint.color = applyAlpha(0xFF9AA3AF.toInt(), alphaMul)
+            iconPaint.color = applyAlpha(0xFF9AA3AF.toInt(), alphaMul)
         }
 
-        // 2) 文字居中（无 ✓/✗ 前缀，对齐鸿蒙）
+        // 图标（准星）+ 模型名，整体居中
         val label = yoloModelName.ifEmpty { "YOLO" }
         val labelW = chipTextPaint.measureText(label)
-        drawTextVCenter(canvas, label, left + (right - left - labelW) / 2f, centerY, chipTextPaint)
+        val iconD = chipIconR * 2f
+        val totalW = iconD + chipIconGap + labelW
+        val startX = left + (right - left - totalW) / 2f
+        drawTargetIcon(canvas, startX + chipIconR, centerY, chipIconR)
+        drawTextVCenter(canvas, label, startX + iconD + chipIconGap, centerY, chipTextPaint)
 
-        // 3) 热区
+        // 热区（外扩 4dp/6dp 便于点击）
         val padX = 4f * density
         val padY = 6f * density
         yoloChipRect.set(left - padX, chipTop - padY, right + padX, chipBottom + padY)
     }
 
-    /** ★ 画面设置胶囊：灰底白字，点击弹出画面调节弹窗（替代原右侧独立悬浮按钮） */
+    /**
+     * ★ 画面设置胶囊（美化版）：调节杆图标 + 文案，点击弹出画面调节弹窗。
+     *   保持"一虚一实"对比：浅青玻璃底 + 青色发光描边（与左侧实心 YOLO chip 呼应）。
+     */
     private fun drawPictureChip(canvas: Canvas, left: Float, right: Float, centerY: Float) {
-        val alphaMul = if (mPendingPictureChip) 0.6f else 1f
+        val alphaMul = if (mPendingPictureChip) 0.72f else 1f
+        val anyOn = pictureEnhanceOn || pictureFisheyeOn || pictureWaterRemoveOn
         val chipTop = centerY - chipH / 2f
         val chipBottom = centerY + chipH / 2f
+        val radius = chipH / 2f
 
         badgeRect.set(left, chipTop, right, chipBottom)
-        badgeBgPaint.color = applyAlpha(0x22FFFFFF, alphaMul)
-        canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, badgeBgPaint)
-        statusStrokePaint.color = applyAlpha(0xFF6E7681.toInt(), alphaMul)
-        canvas.drawRoundRect(badgeRect, chipH / 2f, chipH / 2f, statusStrokePaint)
-        statusStrokePaint.color = 0xFF6E7681.toInt()
+        badgeBgPaint.shader = null
+        if (anyOn) {
+            badgeBgPaint.color = applyAlpha(0x2600E5FF, alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, badgeBgPaint)
+            drawTopGloss(canvas, badgeRect, radius, applyAlpha(0x1FFFFFFF, alphaMul))
+            statusStrokePaint.color = applyAlpha(0xCC00E5FF.toInt(), alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, statusStrokePaint)
+            statusStrokePaint.color = 0xFF6E7681.toInt()
+        } else {
+            badgeBgPaint.color = applyAlpha(0x14FFFFFF, alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, badgeBgPaint)
+            statusStrokePaint.color = applyAlpha(0x806E7681.toInt(), alphaMul)
+            canvas.drawRoundRect(badgeRect, radius, radius, statusStrokePaint)
+            statusStrokePaint.color = 0xFF6E7681.toInt()
+        }
 
-        chipTextPaint.color = applyAlpha(0xFFE0E0E0.toInt(), alphaMul)
-        val label = "画面"
+        // 文案：画面 + 已开启能力后缀；图标占位后可用宽度变小，继续自适应缩字号
+        var label = "画面"
+        if (pictureEnhanceOn) label += "·增强"
+        if (pictureFisheyeOn) label += "·纠正"
+        if (pictureWaterRemoveOn) label += "·去水"
+        val baseSize = 13f * scaledDensity
+        val availW = (right - left) - chipPadH * 2f - picIconW - chipIconGap
+        chipTextPaint.textSize = baseSize
+        val measured = chipTextPaint.measureText(label)
+        if (measured > availW && measured > 0f) {
+            chipTextPaint.textSize = (baseSize * availW / measured).coerceAtLeast(8f * scaledDensity)
+        }
         val labelW = chipTextPaint.measureText(label)
-        drawTextVCenter(canvas, label, left + (right - left - labelW) / 2f, centerY, chipTextPaint)
+
+        val fg = if (anyOn) applyAlpha(0xFF00E5FF.toInt(), alphaMul)
+                 else applyAlpha(0xFFA8B0BC.toInt(), alphaMul)
+        chipTextPaint.color = fg
+        iconPaint.color = fg
+
+        // 调节杆图标 + 文字，整体居中
+        val totalW = picIconW + chipIconGap + labelW
+        val startX = left + (right - left - totalW) / 2f
+        drawSlidersIcon(canvas, startX, centerY)
+        drawTextVCenter(canvas, label, startX + picIconW + chipIconGap, centerY, chipTextPaint)
+        chipTextPaint.textSize = baseSize
 
         val padX = 4f * density
         val padY = 6f * density
@@ -840,24 +976,22 @@ class StatusHudView @JvmOverloads constructor(
     }
 
     // ============================================================
-    // 透明度滑块（扁平 + 三层圆 thumb）
+    // 亮度（透明度）滑条（美化版）：青→白渐变填充 + 发光 thumb
     // ============================================================
-    private fun drawAlphaSlider(canvas: Canvas, left: Float, right: Float, centerY: Float) {
-        val barLeft = left
-        val barRight = left + alphaSliderBarW
+    private fun drawAlphaSlider(canvas: Canvas, barLeft: Float, barRight: Float, centerY: Float) {
         val barTop = centerY - alphaSliderBarH / 2f
         val barBottom = centerY + alphaSliderBarH / 2f
         val barRadius = alphaSliderBarH / 2f
 
-        alphaSliderTouchRect.set(
-            left - 8f * density, centerY - 16f * density,
-            right, centerY + 16f * density
-        )
         alphaSliderBarRect.set(barLeft, barTop, barRight, barBottom)
 
+        // 轨道底
+        trackPaint.color = 0x33FFFFFF
         barRect.set(barLeft, barTop, barRight, barBottom)
         canvas.drawRoundRect(barRect, barRadius, barRadius, trackPaint)
+        trackPaint.color = 0x55000000
 
+        // 已填充部分：青→白渐变，贴合"亮度"语义
         val ratio = ((cardAlpha - MIN_CARD_ALPHA) / (MAX_CARD_ALPHA - MIN_CARD_ALPHA))
             .coerceIn(0f, 1f)
         val fillRight = barLeft + (barRight - barLeft) * ratio
@@ -868,7 +1002,7 @@ class StatusHudView @JvmOverloads constructor(
             canvas.clipRect(barRect)
             fillPaint.shader = LinearGradient(
                 barLeft, 0f, barRight, 0f,
-                intArrayOf(0x55FFFFFF, 0xFFFFFFFF.toInt()),
+                intArrayOf(0x9900E5FF.toInt(), 0xFFFFFFFF.toInt()),
                 null, Shader.TileMode.CLAMP
             )
             barRect.set(barLeft, barTop, barRight, barBottom)
@@ -877,20 +1011,18 @@ class StatusHudView @JvmOverloads constructor(
             fillPaint.shader = null
         }
 
-        // ★ thumb：三层圆（光晕 → 圆环 → 实心），精致"水滴"
-        dotPaint.color = 0x33FFFFFF
+        // ★ thumb：青色光晕 → 白环 → 实心白芯
+        dotPaint.color = 0x5500E5FF
         canvas.drawCircle(fillRight, centerY, alphaSliderThumbHaloR, dotPaint)
 
-        statusStrokePaint.color = 0x99FFFFFF.toInt()
+        statusStrokePaint.color = 0xE6FFFFFF.toInt()
+        statusStrokePaint.strokeWidth = 1.8f * density
         canvas.drawCircle(fillRight, centerY, alphaSliderThumbRingR, statusStrokePaint)
+        statusStrokePaint.strokeWidth = 1.5f * density
         statusStrokePaint.color = 0xFF6E7681.toInt()
 
         dotPaint.color = 0xFFFFFFFF.toInt()
         canvas.drawCircle(fillRight, centerY, alphaSliderThumbInnerR, dotPaint)
-
-        val pctText = "${(cardAlpha * 100).toInt()}%"
-        smallTextPaint.color = 0xFFB0B6C0.toInt()
-        drawTextVCenter(canvas, pctText, barRight + alphaSliderGap, centerY, smallTextPaint)
     }
 
     // ============================================================
@@ -911,30 +1043,67 @@ class StatusHudView @JvmOverloads constructor(
             0xFFAF52DE.toInt(), 0xFFFF2D55.toInt(), 0xFF5856D6.toInt(), 0xFF00C7BE.toInt(),
             0xFFFFD60A.toInt()
         )
-        for ((idx, item) in items.withIndex()) {
-            val baseline = top + textSizePx
+        // ★ 两列网格（每行 2 类）：最多 3 行 6 格，避免多目标时列表每类占一行把 HUD 拉长；
+        //   超出时末格显示 "…共N类"，行高 yoloRowH 与 onMeasure 计算保持一致
+        val colW = (W - padH * 2f - yoloColGap) / 2f
+        val overflow = items.size > yoloMaxCells
+        val showCount = if (overflow) yoloMaxCells - 1 else items.size
+        for ((idx, item) in items.take(showCount).withIndex()) {
+            val row = idx / 2
+            val col = idx % 2
+            val colLeft = padH + col * (colW + yoloColGap)
+            val colRight = colLeft + colW
+            val baseline = top + row * yoloRowH + textSizePx
             val dotCenterY = baseline - textSizePx * 0.32f
-            val color = yoloColors[idx % yoloColors.size]
-            dotPaint.color = color
-            canvas.drawCircle(padH + dotRadius, dotCenterY, dotRadius, dotPaint)
-            val nameX = padH + dotRadius * 2f + dotLabelGap
-            canvas.drawText(item.name, nameX, baseline, namePaint)
-            val countStr = "x${item.count}"
-            smallTextPaint.color = 0xFFB0B6C0.toInt()
-            val countW = smallTextPaint.measureText(countStr)
-            canvas.drawText(countStr, W * 0.58f - countW / 2f, baseline, smallTextPaint)
+
+            dotPaint.color = yoloColors[idx % yoloColors.size]
+            canvas.drawCircle(colLeft + dotRadius, dotCenterY, dotRadius, dotPaint)
+
+            // 列内右对齐百分比（颜色按置信度分层）
             val probStr = "${(item.prob * 100).toInt()}%"
-            val probW = smallTextPaint.measureText(probStr)
             smallTextPaint.color = when {
                 item.prob >= 0.8f -> 0xFF34C759.toInt()
                 item.prob >= 0.5f -> 0xFFFFD54F.toInt()
                 else -> 0xFFFF9500.toInt()
             }
-            canvas.drawText(probStr, W - padH - probW, baseline, smallTextPaint)
-            top += textSizePx * 1.35f
-            if (idx < items.size - 1) top += lineGap * 0.5f
+            val probW = smallTextPaint.measureText(probStr)
+            canvas.drawText(probStr, colRight - probW, baseline, smallTextPaint)
+
+            // 名字（超宽截断加 …）+ 数量紧跟其后
+            smallTextPaint.color = 0xFFB0B6C0.toInt()
+            val countStr = "x${item.count}"
+            val countW = smallTextPaint.measureText(countStr)
+            val nameX = colLeft + dotRadius * 2f + dotLabelGap
+            val nameMaxW = (colRight - probW - countW - 10f * density - nameX)
+                .coerceAtLeast(24f * density)
+            val name = fitText(namePaint, item.name, nameMaxW)
+            canvas.drawText(name, nameX, baseline, namePaint)
+            val nameW = namePaint.measureText(name)
+            canvas.drawText(countStr, nameX + nameW + 4f * density, baseline, smallTextPaint)
         }
-        return top
+        if (overflow) {
+            // 末格：汇总提示
+            val idx = yoloMaxCells - 1
+            val row = idx / 2
+            val col = idx % 2
+            val colLeft = padH + col * (colW + yoloColGap)
+            val baseline = top + row * yoloRowH + textSizePx
+            smallTextPaint.color = 0xFFB0B6C0.toInt()
+            canvas.drawText("…共${items.size}类", colLeft, baseline, smallTextPaint)
+        }
+        val cells = if (overflow) yoloMaxCells else items.size
+        val rows = (cells + 1) / 2
+        return top + rows * yoloRowH
+    }
+
+    /** 文本超宽时按字符截断并追加 "…"，保证网格列内不溢出 */
+    private fun fitText(paint: Paint, text: String, maxWidth: Float): String {
+        if (paint.measureText(text) <= maxWidth) return text
+        val ellipsis = "…"
+        val ellipsisW = paint.measureText(ellipsis)
+        var end = text.length
+        while (end > 1 && paint.measureText(text, 0, end) + ellipsisW > maxWidth) end--
+        return text.substring(0, end) + ellipsis
     }
 
     private fun drawMessageLines(canvas: Canvas, startTop: Float): Float {
@@ -1005,6 +1174,90 @@ class StatusHudView @JvmOverloads constructor(
         val vW = textPaint.measureText(valueText)
         canvas.drawText(valueText, W - padH - vW, rowBaseline, textPaint)
         return rowBaseline + lineGap
+    }
+
+    // ============================================================
+    // ★ 美化辅助：胶囊顶部高光 + 矢量小图标（chevron / 太阳 / 准星 / 调节杆）
+    // ============================================================
+
+    /** 胶囊顶部高光（圆角裁剪 + 白→透明渐变），提升玻璃质感 */
+    private fun drawTopGloss(canvas: Canvas, rect: RectF, radius: Float, color: Int) {
+        glossPath.reset()
+        glossPath.addRoundRect(rect, radius, radius, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(glossPath)
+        glossPaint.shader = LinearGradient(
+            0f, rect.top, 0f, rect.top + rect.height() * 0.6f,
+            color, color and 0x00FFFFFF, Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(rect, glossPaint)
+        canvas.restore()
+        glossPaint.shader = null
+    }
+
+    /** HUD 徽标 chevron：展开画 ▾ / 折叠画 ▸ */
+    private fun drawHudChevron(canvas: Canvas, cx: Float, cy: Float, isCollapsed: Boolean) {
+        iconPaint.color = 0xFFFFFFFF.toInt()
+        val hw = hudChevronW / 2f
+        val hh = hw * 0.55f
+        if (isCollapsed) {
+            canvas.drawLine(cx - hh, cy - hw, cx + hh, cy, iconPaint)
+            canvas.drawLine(cx + hh, cy, cx - hh, cy + hw, iconPaint)
+        } else {
+            canvas.drawLine(cx - hw, cy - hh, cx, cy + hh, iconPaint)
+            canvas.drawLine(cx, cy + hh, cx + hw, cy - hh, iconPaint)
+        }
+    }
+
+    /** 太阳（亮度）图标：实心圆 + 8 条短射线 */
+    private fun drawSunIcon(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val c = 0xFFC9CFD8.toInt()
+        iconPaint.color = c
+        iconPaint.strokeWidth = 1.4f * density
+        dotPaint.color = c
+        canvas.drawCircle(cx, cy, r * 0.42f, dotPaint)
+        val inner = r * 0.66f
+        val outer = r * 0.98f
+        for (i in 0 until 8) {
+            val a = i * Math.PI.toFloat() / 4f
+            val dx = kotlin.math.cos(a)
+            val dy = kotlin.math.sin(a)
+            canvas.drawLine(cx + dx * inner, cy + dy * inner, cx + dx * outer, cy + dy * outer, iconPaint)
+        }
+        iconPaint.strokeWidth = 1.6f * density
+    }
+
+    /** 准星（模型/目标）图标：外圆环 + 中心点 + 四向短刻度（用 iconPaint.color 当前色） */
+    private fun drawTargetIcon(canvas: Canvas, cx: Float, cy: Float, r: Float) {
+        val c = iconPaint.color
+        iconPaint.strokeWidth = 1.5f * density
+        canvas.drawCircle(cx, cy, r * 0.72f, iconPaint)
+        dotPaint.color = c
+        canvas.drawCircle(cx, cy, r * 0.24f, dotPaint)
+        canvas.drawLine(cx, cy - r, cx, cy - r * 0.82f, iconPaint)
+        canvas.drawLine(cx, cy + r * 0.82f, cx, cy + r, iconPaint)
+        canvas.drawLine(cx - r, cy, cx - r * 0.82f, cy, iconPaint)
+        canvas.drawLine(cx + r * 0.82f, cy, cx + r, cy, iconPaint)
+        iconPaint.strokeWidth = 1.6f * density
+    }
+
+    /** 滑动调节杆（画面设置）图标：三条横线 + 错位圆形滑块（用 iconPaint.color 当前色） */
+    private fun drawSlidersIcon(canvas: Canvas, left: Float, centerY: Float) {
+        val c = iconPaint.color
+        iconPaint.strokeWidth = 1.5f * density
+        val gapY = 3.2f * density
+        val dotR = 1.55f * density
+        val rows = floatArrayOf(centerY - gapY, centerY, centerY + gapY)
+        val knobPos = floatArrayOf(0.28f, 0.72f, 0.45f)
+        dotPaint.color = c
+        for (i in rows.indices) {
+            val y = rows[i]
+            val kx = left + picIconW * knobPos[i]
+            canvas.drawLine(left + dotR, y, kx - dotR * 0.9f, y, iconPaint)
+            canvas.drawLine(kx + dotR * 0.9f, y, left + picIconW - dotR, y, iconPaint)
+            canvas.drawCircle(kx, y, dotR, dotPaint)
+        }
+        iconPaint.strokeWidth = 1.6f * density
     }
 
     private fun drawTextVCenter(canvas: Canvas, text: String, x: Float, centerY: Float, paint: Paint) {

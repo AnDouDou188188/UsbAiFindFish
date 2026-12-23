@@ -30,6 +30,8 @@ import kotlin.math.abs
  */
 class AspectRatioTextureView: TextureView, IAspectRatio {
 
+    // ★ @Volatile：相机线程会跨线程读取比例用于尺寸校验/布局等待
+    @Volatile
     private var mAspectRatio = -1.0
 
     constructor(context: Context) : this(context, null)
@@ -37,16 +39,18 @@ class AspectRatioTextureView: TextureView, IAspectRatio {
     constructor(context: Context, attributeSet: AttributeSet?, defStyleAttr: Int) : super(context, attributeSet, defStyleAttr)
 
     override fun setAspectRatio(width: Int, height: Int) {
-        post {
-//            val orientation = context.resources.configuration.orientation
-//        // 处理竖屏和横屏情况
-//        if (orientation == Configuration.ORIENTATION_LANDSCAPE) {
-//            setAspectRatio(height.toDouble() / width)
-//            return
-//        }
-            setAspectRatio(width.toDouble() / height)
+        if (width <= 0 || height <= 0) return
+        val aspectRatio = width.toDouble() / height
+        if (aspectRatio < 0 || mAspectRatio == aspectRatio) {
+            return
         }
-
+        // ★ 修复首次打开画面放大：旧实现把 mAspectRatio 的写入整体 post 到 UI 线程，
+        //   相机线程紧接着读取 getSurfaceWidth/Height 时拿到的还是整屏尺寸（如 1080x2402），
+        //   用错误比例初始化 RenderManager 后 viewport 与视图尺寸不一致，画面被裁切放大。
+        //   现在同步写入比例（@Volatile 保证跨线程可见），仅把 requestLayout 投递到 UI 线程执行。
+        mAspectRatio = aspectRatio
+        Logger.i(TAG, "AspectRatio = $mAspectRatio")
+        post { requestLayout() }
     }
 
     override fun getSurfaceWidth(): Int  = measuredWidth
@@ -65,15 +69,6 @@ class AspectRatioTextureView: TextureView, IAspectRatio {
         post {
             task()
         }
-    }
-
-    private fun setAspectRatio(aspectRatio: Double) {
-        if (aspectRatio < 0 || mAspectRatio == aspectRatio) {
-            return
-        }
-        mAspectRatio = aspectRatio
-        Logger.i(TAG, "AspectRatio = $mAspectRatio")
-        requestLayout()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

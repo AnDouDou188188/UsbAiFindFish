@@ -245,7 +245,8 @@ int UVCCamera::connect(int vid, int pid, int fd, int busnum, int devaddr, const 
 	// ③ 相机打开处理：uvc_open 解析描述符并建立控制管道
 	result = uvc_open(mDevice, &mDeviceHandle);
 	// ★ 有限退避重试：UVC_ERROR_BUSY(-6) 表示 streaming 接口/带宽仍被上一次会话占用
-	for (int retry = 0; (result == UVC_ERROR_BUSY) && (retry < 3); retry++) {
+	//   （libuvc fail 路径已修复，不再把 BUSY 覆盖成 -99）
+	for (int retry = 0; (result == UVC_ERROR_BUSY) && (retry < 5); retry++) {
 		LOGW("uvc_open busy, retry=%d", retry + 1);
 		usleep(120 * 1000);
 		result = uvc_open(mDevice, &mDeviceHandle);

@@ -53,15 +53,28 @@ static void nms_sorted_bboxes(const std::vector<Object> &faceobjects, std::vecto
     std::vector<float> areas(n);
     for (int i = 0; i < n; i++) areas[i] = faceobjects[i].rect.area();
 
+    // ★ 跨类别"同目标多标签"消歧阈值：一条鱼被模型判成多个鱼种时，各框几乎完全
+    //   重合（IoU 极高）；per-class NMS 互不抑制会出现"一条鱼多个框多个名字"。
+    //   仅在高度重合时抑制低分框，真实鱼群不同鱼种部分重叠仍可共处。
+    const float kCrossClassIou = 0.75f;
+
     for (int i = 0; i < n; i++) {
         const Object &a = faceobjects[i];
         int keep = 1;
         for (int j = 0; j < (int) picked.size(); j++) {
             const Object &b = faceobjects[picked[j]];
-            if (!agnostic && a.label != b.label) continue;
             float inter_area = intersection_area(a, b);
             float union_area = areas[i] + areas[picked[j]] - inter_area;
-            if (inter_area / union_area > nms_threshold) keep = 0;
+            float iou = inter_area / (union_area + 1e-6f);
+            if (!agnostic && a.label != b.label) {
+                // 不同类别：仅几乎同框（重合 > kCrossClassIou）才视为同一目标的多标签误判
+                if (iou > kCrossClassIou) keep = 0;
+                continue;
+            }
+            // 同类别：常规 IoU 抑制 + IoM 补丁（小框被大框包住时 IoU 分母是并集
+            // 偏低压不掉，按交集占小框比例判包含）
+            float iom = inter_area / (std::min(areas[i], areas[picked[j]]) + 1e-6f);
+            if (iou > nms_threshold || iom > 0.80f) keep = 0;
         }
         if (keep) picked.push_back(i);
     }

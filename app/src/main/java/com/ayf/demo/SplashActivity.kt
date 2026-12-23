@@ -16,7 +16,6 @@
 package com.ayf.demo
 
 import android.content.Intent
-import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -24,6 +23,7 @@ import android.os.Looper
 import android.view.WindowManager
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.ayf.ausbc.utils.Logger
 
 /**
  * 启动页（Splash）
@@ -33,9 +33,9 @@ import androidx.appcompat.app.AppCompatActivity
  *   不初始化任何联网/崩溃上报能力；拒绝则退出应用；
  *   同意后进入 [MainActivity]，相机/麦克风权限在真正进入相机功能时申请。
  * ★ 展示 800ms 后自动判断：已同意→直接进主界面；未同意→弹合规弹窗。
- * ★ 插入 USB 摄像头时系统也会拉起本页（manifest 里的 USB_DEVICE_ATTACHED intent-filter）：
- *   若 App 已在运行，本页直接复用现有主界面并结束，不显示闪屏——否则每插一次设备
- *   用户都会看到一次启动画面，感知为“App 界面又进了一遍”。
+ * ★ 本页仅负责应用图标启动，USB 摄像头插入唤起已改为由 [MainActivity]
+ *   （manifest 中带 USB_DEVICE_ATTACHED 过滤器、singleTask）直接接收，
+ *   不会再拉起本页导致界面被闪屏盖住。
  * ================================================================
  *
  * @author Created by ayf on 2022/3/15
@@ -55,41 +55,42 @@ class SplashActivity : AppCompatActivity() {
     }
 
     /**
-     * 页面创建：全屏显示启动图，延迟 800ms 后执行隐私合规判断。
-     *
-     * ★ 若本次由 USB 摄像头插入唤起且 App 已在运行，则跳过启动图直接回主界面：
-     *   系统按 manifest 中的 USB_DEVICE_ATTACHED intent-filter 启动本页，而本页是
-     *   默认的 standard 启动模式，会在 MainActivity 之上再压一个闪屏页；用户看到的就是
-     *   “界面重复进入”。设备的识别与打开完全由运行中实例的 USBMonitor 动态广播完成
-     *   （attach → requestPermission → 授权弹窗 → openDevice），不依赖本次拉起。
+     * 页面创建：全屏显示启动图，延迟 300ms 后执行隐私合规判断。
+     * ★ 800→300：缩短冷启动到主界面/HUD「正在连接 USB 摄像头」提示的等待
      */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // ★ 必须在本页登记生命周期之前判断：此时 Application 的存活计数不包含本页，
-        //   冷启动读到 0（正常走启动流程），App 已在运行读到 1（直接复用现有界面）
-        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED && DemoApplication.hasLiveActivity) {
-            startMainActivity()
-            return
-        }
         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
         setContentView(R.layout.activity_splash)
         // ★ 合规：先确认《隐私政策》是否已同意——未同意时仅展示同意弹窗，
         //   不申请任何运行时权限、不初始化崩溃上报等任何敏感能力（参考鸿蒙版 v3.0.1）
         // ★ 延迟跳转的 Runnable 在 onDestroy 中移除，避免 Activity 销毁后仍携带已销毁实例跳转
-        mHandler.postDelayed(mJumpRunnable, 800)
+        mHandler.postDelayed(mJumpRunnable, 300)
     }
 
     /**
      * 跳转主界面并结束启动页。
-     * ★ CLEAR_TOP|SINGLE_TOP：USB 摄像头插入唤起时若主界面已在任务栈中，
-     *   回收复用已有实例，避免重复压栈（App 在后台时插拔 USB 的常见场景）。
+     * ★ CLEAR_TOP|SINGLE_TOP：若主界面已在任务栈中（如 USB 插入唤醒后）直接复用，
+     *   避免重复压栈。
      */
     private fun startMainActivity() {
-        startActivity(
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        )
-        finish()
+        if (isFinishing || isDestroyed) return
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+            finish()
+            // ★ 已在运行/刚被 USB 唤起时无动画直切，避免出现“闪屏又回主界面”的闪烁感
+            try {
+                @Suppress("DEPRECATION")
+                overridePendingTransition(0, 0)
+            } catch (_: Throwable) {
+            }
+        } catch (t: Throwable) {
+            Logger.w(TAG, "startMainActivity failed", t)
+            finish()
+        }
     }
 
     /** 首次启动的《隐私政策》同意弹窗：同意后才进入主界面并申请权限，不同意则退出应用 */
@@ -134,5 +135,9 @@ class SplashActivity : AppCompatActivity() {
     override fun onDestroy() {
         mHandler.removeCallbacks(mJumpRunnable)
         super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "SplashActivity"
     }
 }

@@ -30,6 +30,12 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
 
     private var mUvcCamera: UVCCamera? = null
 
+    /**
+     * ★ 序列化 open/close 原生调用：旧 HandlerThread 未退出的 open 与新线程的 open/close
+     *   并发会争抢同一台 UVC 设备的 streaming 接口（native 报 err=-99，画面打不开）。
+     */
+    private val mCameraIoLock = Any()
+
     private val mCameraPreviewSize by lazy {
         arrayListOf<PreviewSize>()
     }
@@ -43,6 +49,11 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
             mCameraRequest?.apply {
                 if (data.size != previewWidth * previewHeight * 3 / 2) {
                     return@IFrameCallback
+                }
+                // ★ 录像中才开启 native 帧叠加(时间+识别框含距离)；停止录像自动关闭
+                try {
+                    UVCCamera.setVideoOverlayEnabled(isRecording())
+                } catch (_: Throwable) {
                 }
                 mPreviewDataCbList.forEach { cb ->
                     cb?.onPreviewData(data, previewWidth, previewHeight, IPreviewDataCallBack.DataFormat.NV21)
@@ -89,12 +100,14 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
     }
 
     /**
-     * ★ 打开 UVC 设备（含一次重试）：
-     *   拔出重插/重连时内核释放接口存在延迟，首次 open 可能失败（native 报 err=-99），
-     *   等待 300ms 重试一次；两次均失败则关闭相机并返回 false。
+     * ★ 打开 UVC 设备（最多 3 次重试）：
+     *   拔出重插/重连时内核释放接口存在延迟，首次 open 可能撞 BUSY（libuvc 现已正确保留 -6），
+     *   native 内部先退避 5×120ms，仍失败再等待 250/600ms 重试；
+     *   最后一次失败后不再白等，直接返回 false（由上层上报 ERROR 并清理）。
      */
     private fun openUvcCamera(): Boolean {
-        for (attempt in 0..1) {
+        val retryDelays = longArrayOf(250L, 600L)
+        for (attempt in 0..retryDelays.size) {
             try {
                 mUvcCamera = UVCCamera().apply {
                     open(mCtrlBlock)
@@ -107,9 +120,9 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
                 } catch (_: Throwable) {
                 }
                 mUvcCamera = null
-                if (attempt == 0) {
+                if (attempt < retryDelays.size) {
                     try {
-                        Thread.sleep(300)
+                        Thread.sleep(retryDelays[attempt])
                     } catch (_: InterruptedException) {
                     }
                 }
@@ -120,6 +133,12 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
     }
 
     override fun <T> openCameraInternal(cameraView: T) {
+        synchronized(mCameraIoLock) {
+            openCameraInternalLocked(cameraView)
+        }
+    }
+
+    private fun <T> openCameraInternalLocked(cameraView: T) {
         UVCCamera.setAssetManager(ctx.assets)
         if (Utils.isTargetSdkOverP(ctx) && !CameraUtils.hasCameraPermission(ctx)) {
             closeCamera()
@@ -133,6 +152,9 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
             return
         }
         val request = mCameraRequest!!
+        // ★ 记录本次打开对应的代际号：若打开期间父类已下发 closeCamera()/新一轮 open，
+        //   则不能把已过期的 native 会话报成 OPENED（否则旧会话占接口、界面瞬闪已打开又关闭）
+        val openGeneration = mCameraGeneration
         // ★ 修复 USB 重连：打开前必须销毁旧实例——旧 libusb 句柄未释放时，
         //   同一设备再次 open 会 claim interface 冲突（native 报 err=-99）
         try {
@@ -143,6 +165,14 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
         mUvcCamera = null
         if (!openUvcCamera()) {
             postStateEvent(ICameraStateCallBack.State.ERROR, "open camera failed")
+            return
+        }
+        if (openGeneration != mCameraGeneration) {
+            Logger.i(TAG, "open camera aborted: generation $openGeneration -> $mCameraGeneration")
+            try { mUvcCamera?.stopPreview() } catch (_: Throwable) {}
+            try { mUvcCamera?.destroy() } catch (_: Throwable) {}
+            mUvcCamera = null
+            isPreviewed = false
             return
         }
 
@@ -239,6 +269,17 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
     }
 
     override fun closeCameraInternal() {
+        // ★ 关闭时同步关掉帧叠加，避免下轮打开前残留
+        try {
+            UVCCamera.setVideoOverlayEnabled(false)
+        } catch (_: Throwable) {
+        }
+        synchronized(mCameraIoLock) {
+            closeCameraInternalLocked()
+        }
+    }
+
+    private fun closeCameraInternalLocked() {
         postStateEvent(ICameraStateCallBack.State.CLOSED)
         isPreviewed = false
         releaseEncodeProcessor()
@@ -298,6 +339,12 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
             val location = Utils.getGpsLocation(ctx)
             val width = mCameraRequest!!.previewWidth
             val height = mCameraRequest!!.previewHeight
+            // ★ 成片叠绘：时间 + 识别框(含距离)，与预览画面保持一致
+            try {
+                UVCCamera.drawOverlayOnNv21(data, width, height)
+            } catch (t: Throwable) {
+                Logger.w(TAG, "draw overlay on photo failed", t)
+            }
             val ret = MediaUtils.saveYuv2Jpeg(path, data, width, height)
             if (!ret) {
                 val file = File(path)
@@ -341,6 +388,15 @@ class CameraUVC(ctx: Context, device: UsbDevice) : MultiCameraClient.ICamera(ctx
         UVCCamera.nativeSetZoomScale(scale)
     }
     fun getZoomScale(): Float = UVCCamera.nativeGetZoomScale()
+
+    // 曲面纠正 / 物体距离
+    fun setFisheyeEnabled(enabled: Boolean) = UVCCamera.setFisheyeEnabled(enabled)
+    fun isFisheyeEnabled(): Boolean = UVCCamera.isFisheyeEnabled()
+    fun setFisheyeStrength(strength: Float) = UVCCamera.setFisheyeStrength(strength)
+    fun setDistanceEnabled(enabled: Boolean) = UVCCamera.setDistanceEnabled(enabled)
+    fun isDistanceEnabled(): Boolean = UVCCamera.isDistanceEnabled()
+    fun setCameraFov(fovDeg: Float) = UVCCamera.setCameraFov(fovDeg)
+    fun getCameraFov(): Float = UVCCamera.getCameraFov()
 
     // 水面 / 浑浊度
     fun isWater(): Boolean = UVCCamera.nativeIsWater()

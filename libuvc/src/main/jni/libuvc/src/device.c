@@ -302,7 +302,7 @@ uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
 	ret = uvc_claim_if(internal_devh,
 			internal_devh->info->ctrl_if.bInterfaceNumber);
 	if (UNLIKELY(ret != UVC_SUCCESS))
-		goto fail;
+		goto fail2;	// claim 失败：接口并未被本句柄占用，不能 release，也不能丢掉真实错误码（如 BUSY=-6）
 
 	libusb_get_device_descriptor(dev->usb_dev, &desc);
 	internal_devh->is_isight = (desc.idVendor == 0x05ac && desc.idProduct == 0x8501);
@@ -343,7 +343,15 @@ uvc_error_t uvc_open(uvc_device_t *dev, uvc_device_handle_t **devh) {
 	return ret;
 
 fail:
-	uvc_release_if(internal_devh, internal_devh->info->ctrl_if.bInterfaceNumber);	// XXX crash, assume when uvc_get_device_info failed.
+	{
+		// ★ 保留原始错误码：release_interface 失败（如接口未占用时返回 EINVAL）
+		//   不得覆盖 claim_interface 等步骤返回的真实错误（例如 EBUSY=-6），
+		//   否则上层 UVCCamera 无法识别“接口仍被占用”，重试退避永远不生效。
+		uvc_error_t release_ret = uvc_release_if(internal_devh, internal_devh->info->ctrl_if.bInterfaceNumber);
+		if (ret == UVC_SUCCESS && release_ret != UVC_SUCCESS) {
+			ret = release_ret;
+		}
+	}
 fail2:
 #if !UVC_DETACH_ATTACH
 	/* disable automatic attach/detach kernel driver on supported platforms in libusb */

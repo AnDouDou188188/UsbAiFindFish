@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面调节面板 Tab 页签文字颜色：选中青色 / 未选中次级灰（区分于下方胶囊按钮的深色选中文字） -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true" android:color="@color/pic_cyan" />
+    <item android:color="@color/pic_text_secondary" />
+</selector>

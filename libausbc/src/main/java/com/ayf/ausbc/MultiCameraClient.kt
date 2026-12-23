@@ -60,12 +60,16 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              * @param device usb device info,see [UsbDevice]
              */
             override fun onAttach(device: UsbDevice?) {
-                if (Utils.debugCamera) {
-                    Logger.i(TAG, "attach device name/pid/vid:${device?.deviceName}&${device?.productId}&${device?.vendorId} ")
-                }
                 device ?: return
+                // ★ OTG 网卡等非摄像头设备：在打 attach 日志前直接忽略，避免日志误导与无谓回放
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore non-camera device on attach: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
                     return
+                }
+                if (Utils.debugCamera) {
+                    Logger.i(TAG, "attach device name/pid/vid:${device.deviceName}&${device.productId}&${device.vendorId} ")
                 }
                 mMainHandler.post {
                     callback?.onAttachDev(device)
@@ -78,12 +82,16 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              * @param device usb device info,see [UsbDevice]
              */
             override fun onDetach(device: UsbDevice?) {
-                if (Utils.debugCamera) {
-                    Logger.i(TAG, "detach device name/pid/vid:${device?.deviceName}&${device?.productId}&${device?.vendorId} ")
-                }
                 device ?: return
+                // ★ 非摄像头设备（如 OTG 网卡）拔出不进入回调链
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore non-camera device on detach: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
                     return
+                }
+                if (Utils.debugCamera) {
+                    Logger.i(TAG, "detach device name/pid/vid:${device.deviceName}&${device.productId}&${device.vendorId} ")
                 }
                 mMainHandler.post {
                     callback?.onDetachDec(device)
@@ -100,12 +108,15 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                 ctrlBlock: USBMonitor.UsbControlBlock?,
                 createNew: Boolean
             ) {
-                if (Utils.debugCamera) {
-                    Logger.i(TAG, "connect device name/pid/vid:${device?.deviceName}&${device?.productId}&${device?.vendorId} ")
-                }
                 device ?: return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore non-camera device on connect: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
                     return
+                }
+                if (Utils.debugCamera) {
+                    Logger.i(TAG, "connect device name/pid/vid:${device.deviceName}&${device.productId}&${device.vendorId} ")
                 }
                 mMainHandler.post {
                     callback?.onConnectDev(device, ctrlBlock)
@@ -118,12 +129,15 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              * @param device usb device info,see [UsbDevice]
              */
             override fun onDisconnect(device: UsbDevice?, ctrlBlock: USBMonitor.UsbControlBlock?) {
-                if (Utils.debugCamera) {
-                    Logger.i(TAG, "disconnect device name/pid/vid:${device?.deviceName}&${device?.productId}&${device?.vendorId} ")
-                }
                 device ?: return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore non-camera device on disconnect: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
                     return
+                }
+                if (Utils.debugCamera) {
+                    Logger.i(TAG, "disconnect device name/pid/vid:${device.deviceName}&${device.productId}&${device.vendorId} ")
                 }
                 mMainHandler.post {
                     callback?.onDisConnectDec(device, ctrlBlock)
@@ -137,12 +151,15 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              * @param device usb device info,see [UsbDevice]
              */
             override fun onCancel(device: UsbDevice?) {
-                if (Utils.debugCamera) {
-                    Logger.i(TAG, "cancel device name/pid/vid:${device?.deviceName}&${device?.productId}&${device?.vendorId} ")
-                }
                 device ?: return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore non-camera device on cancel: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
                     return
+                }
+                if (Utils.debugCamera) {
+                    Logger.i(TAG, "cancel device name/pid/vid:${device.deviceName}&${device.productId}&${device.vendorId} ")
                 }
                 mMainHandler.post {
                     callback?.onCancelDev(device)
@@ -271,10 +288,19 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
         private var mCameraThread: HandlerThread? = null
         private var mAudioProcess: AbstractProcessor? = null
         private var mVideoProcess: AbstractProcessor? = null
+        // ★ @Volatile：setRenderSize 由 UI 线程调用，MSG_START/STOP_PREVIEW 在相机线程读写
+        @Volatile
         private var mRenderManager: RenderManager?  = null
         private var mCameraView: Any? = null
         private var mCameraStateCallback: ICameraStateCallBack? = null
+        @Volatile
         private var mSizeChangedFuture: SettableFuture<Pair<Int, Int>>? = null
+        // ★ 渲染管理器尚未创建时由 UI 线程暂存的最新视图尺寸（创建后优先消费）
+        @Volatile
+        private var mPendingRenderSize: Pair<Int, Int>? = null
+        // ★ 最近一次已用于初始化/下发给 RenderManager 的渲染尺寸（去重，避免重复重建 FBO）
+        @Volatile
+        private var mLastRenderSize: Pair<Int, Int>? = null
         protected var mContext = ctx
         protected var mCameraRequest: CameraRequest? = null
         protected var mCameraHandler: Handler? = null
@@ -294,7 +320,20 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
          * 机制：消息投递时把当时的代际号写进 msg.arg1，处理时与当前代际号比对，
          * 不一致即视为过期指令直接丢弃，从根上阻断「上一轮打开流程」污染「这一轮」。
          */
+        @Volatile
         protected var mCameraGeneration = 0
+
+        /**
+         * ★ 最近一次真正发起 openCamera() 时使用的代际号。
+         *
+         * 用于判定 MSG_STOP_PREVIEW 是否真的过期：
+         * closeCamera() 被连续调用两次时（如 closeUsbCamera 先 closeCamera 再
+         * unRegisterMultiCamera 逐台 close）第二次只自增代际号、没有 handler 可再投递 stop，
+         * 旧逻辑仅凭 msg.arg1 != mCameraGeneration 就把唯一一条 stop 当作过期指令丢弃，
+         * 导致 native UVCCamera 永不释放、streaming 接口被旧会话占死（下次打开永远 BUSY/-99）。
+         * 现在只有「本次 stop 之后又发起了新的 openCamera」才算过期。
+         */
+        private var mLastOpenGeneration = 0
 
         /**
          * ★ 是否正处于「打开中」状态（已下发 openCamera 但尚未真正出画面）。
@@ -351,34 +390,95 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                     }.also { view->
                         isNeedGLESRender = isGLESRender(renderMode == CameraRequest.RenderMode.OPENGL)
                         if (!isNeedGLESRender && view != null) {
-                            openCameraInternal(view)
+                            // ★ 捕获全部异常：旧实现 openCameraInternal 抛异常时 HandlerThread 直接崩溃，
+                            //   isOpening 永不复位 → 后续 onConnectDev 全被「正在打开」拦截，
+                            //   表现为多次拔插后永远打不开、无画面
+                            try {
+                                openCameraInternal(view)
+                            } catch (t: Throwable) {
+                                Logger.e(TAG, "openCameraInternal failed", t)
+                                postStateEvent(ICameraStateCallBack.State.ERROR, "open camera failed: ${t.message}")
+                            }
                             isOpening = false
                             return true
                         }
                         // use opengl render
                         // if surface is null, force off screen render whatever mode
                         // and use init preview size（measure size） for render size
-                        // ★ 修复「每次打开固定白等 2 秒」：旧实现无条件等待 surface 尺寸回调，
-                        //   但已布局完成的视图不会再触发 onSurfaceTextureSizeChanged →
-                        //   每次打开都超时（日志里恒定的 "surface measure size null"）。
-                        //   视图已有有效尺寸时直接采用，只有尚未布局（宽高为 0）才短暂等待。
+                        // ★ 修复「首次打开画面放大」（根因）：
+                        //   setAspectRatio 已同步写入比例，但视图重新布局要到下一帧才执行，此刻
+                        //   getSurfaceWidth/Height 仍是整屏尺寸（如 1080x2402），与预览比例（如
+                        //   4:3 → 1080x810）不一致。旧实现直接采用该尺寸初始化 RenderManager，
+                        //   FBO/viewport/SurfaceTexture 全按整屏建立，之后视图变成 1080x810 时
+                        //   setRenderSize 因 mSizeChangedFuture 为 null 被丢弃，画面永久被裁切放大；
+                        //   重新插入时视图已是 1080x810 才恢复正常。
+                        //   现在：尺寸与预览比例不匹配（或尚未测量）时等待一次布局/尺寸回调。
+                        // ★ 同时保留「每次打开固定白等 2 秒」的修复：尺寸已匹配时立即采用，不等待。
+                        val isAspectShow = mCameraRequest!!.isAspectRatioShow
+                        val targetRatio = if (previewHeight > 0) previewWidth.toDouble() / previewHeight else 0.0
+                        fun sizeMatchesPreview(w: Int, h: Int): Boolean {
+                            if (w <= 0 || h <= 0) return false
+                            if (!isAspectShow || targetRatio <= 0.0) return true
+                            return abs((w.toDouble() / h) / targetRatio - 1.0) <= 0.02
+                        }
                         val curW = view?.getSurfaceWidth() ?: 0
                         val curH = view?.getSurfaceHeight() ?: 0
-                        val measureSize = if (curW > 0 && curH > 0) {
-                            Pair(curW, curH)
-                        } else {
+                        var measureSize: Pair<Int, Int>? = null
+                        if (view == null) {
+                            // 离屏渲染：无视图，直接用预览尺寸
+                            measureSize = Pair(previewWidth, previewHeight)
+                        } else if (sizeMatchesPreview(curW, curH)) {
+                            measureSize = Pair(curW, curH)
+                        } else if (view is View) {
+                            val layoutView: View = view
+                            val future = SettableFuture<Pair<Int, Int>>()
+                            mSizeChangedFuture = future
+                            // 布局完成回调：尺寸与预览比例一致时唤醒等待
+                            val layoutListener = View.OnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+                                val w = right - left
+                                val h = bottom - top
+                                if (sizeMatchesPreview(w, h) && !future.isDone) {
+                                    future.set(Pair(w, h))
+                                }
+                            }
+                            layoutView.post {
+                                if (!future.isDone) {
+                                    layoutView.addOnLayoutChangeListener(layoutListener)
+                                    val w = layoutView.width
+                                    val h = layoutView.height
+                                    if (sizeMatchesPreview(w, h)) {
+                                        if (!future.isDone) future.set(Pair(w, h))
+                                    } else if (isAspectShow) {
+                                        layoutView.requestLayout()
+                                    }
+                                }
+                            }
                             try {
-                                mSizeChangedFuture = SettableFuture()
-                                mSizeChangedFuture?.get(1200, TimeUnit.MILLISECONDS)
+                                val waited = future.get(1200, TimeUnit.MILLISECONDS)
+                                if (waited != null && sizeMatchesPreview(waited.first, waited.second)) {
+                                    measureSize = waited
+                                }
                             } catch (e: Exception) {
                                 e.printStackTrace()
-                                null
+                            } finally {
+                                if (mSizeChangedFuture === future) {
+                                    mSizeChangedFuture = null
+                                }
+                                layoutView.post { layoutView.removeOnLayoutChangeListener(layoutListener) }
                             }
                         }
-                        Logger.i(TAG, "surface measure size $measureSize")
+                        Logger.i(TAG, "surface measure size $measureSize, view=($curW,$curH)")
                         mCameraRequest!!.renderMode = CameraRequest.RenderMode.OPENGL
-                        val screenWidth = view?.getSurfaceWidth() ?: previewWidth
-                        val screenHeight = view?.getSurfaceHeight() ?: previewHeight
+                        // ★ 等待布局期间视图若通过 setRenderSize 报来新尺寸（mPendingRenderSize），
+                        //   优先消费它，避免渲染尺寸落后于实际视图尺寸
+                        val pendingSize = mPendingRenderSize?.takeIf { sizeMatchesPreview(it.first, it.second) }
+                        mPendingRenderSize = null
+                        val initSize = pendingSize ?: measureSize
+                        val screenWidth = initSize?.first ?: previewWidth
+                        val screenHeight = initSize?.second ?: previewHeight
+                        Logger.i(TAG, "render init size $initSize, screen=($screenWidth,$screenHeight)")
+                        // ★ 记录初始渲染尺寸：后续 setRenderSize 收到相同尺寸时直接忽略
+                        mLastRenderSize = Pair(screenWidth, screenHeight)
                         // ★ 兜底守卫（修复「YOLO 能识别但屏幕无画面」）：预览视图已被上层从
                         //   容器移除（parent == null）时，SurfaceTexture 与显示层已解绑，
                         //   继续渲染只会得到「取流、识别全部正常，但屏幕永远黑屏」。
@@ -409,7 +509,13 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                                     postStateEvent(ICameraStateCallBack.State.ERROR, "create camera surface failed")
                                     return
                                 }
-                                openCameraInternal(surfaceTexture)
+                                // ★ 同非 GLES 路径：异常必须捕获并上报，不能弄死 HandlerThread
+                                try {
+                                    openCameraInternal(surfaceTexture)
+                                } catch (t: Throwable) {
+                                    Logger.e(TAG, "openCameraInternal(surface) failed", t)
+                                    postStateEvent(ICameraStateCallBack.State.ERROR, "open camera failed: ${t.message}")
+                                }
                                 isOpening = false
                             }
                         })
@@ -417,8 +523,10 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                     }
                 }
                 MSG_STOP_PREVIEW -> {
-                    // ★ 过期指令丢弃：关闭后又已重新打开，这条旧的 stop 不能再关掉新会话
-                    if (msg.arg1 != mCameraGeneration) {
+                    // ★ 过期指令丢弃：只有本次 stop 之后又发起了新的 openCamera 才丢弃；
+                    //   单纯重复调用 closeCamera（只自增代际号、未重新打开）必须照常执行关闭，
+                    //   否则 native 相机句柄泄漏、USB 接口被旧会话占用。
+                    if (msg.arg1 != mCameraGeneration && mLastOpenGeneration > msg.arg1) {
                         Logger.w(TAG, "drop stale stop-preview, gen=${msg.arg1} != $mCameraGeneration")
                         return true
                     }
@@ -429,6 +537,8 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                     } catch (e: Exception) {
                         e.printStackTrace()
                     }
+                    mPendingRenderSize = null
+                    mLastRenderSize = null
                     closeCameraInternal()
                     mRenderManager?.stopRenderScreen()
                     mRenderManager = null
@@ -631,7 +741,26 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
          * @param height surface height
          */
         fun setRenderSize(width: Int, height: Int) {
-            mSizeChangedFuture?.set(Pair(width, height))
+            if (width <= 0 || height <= 0) return
+            val size = Pair(width, height)
+            // ★ 正在等待首帧尺寸（MSG_START_PREVIEW 等待布局完成）：直接唤醒它
+            val future = mSizeChangedFuture
+            if (future != null && !future.isDone) {
+                future.set(size)
+                return
+            }
+            if (mLastRenderSize == size) return
+            mLastRenderSize = size
+            // ★ 修复「首次打开画面放大」：旧实现只在 mSizeChangedFuture 非空时转交尺寸，
+            //   为 null 时直接丢弃 —— 首次打开后视图从整屏尺寸变为按比例尺寸（1080x2402→1080x810）
+            //   触发的这次回调被丢掉，RenderManager 永远停留在错误的整屏 viewport。
+            //   现在渲染管理器已就绪则立即下发重建，尚未创建则暂存，由 MSG_START_PREVIEW 消费。
+            val renderManager = mRenderManager
+            if (renderManager != null) {
+                renderManager.setRenderSize(width, height)
+            } else {
+                mPendingRenderSize = size
+            }
         }
 
         /**
@@ -700,6 +829,7 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
             } catch (_: Throwable) {
             }
             val generation = ++mCameraGeneration
+            mLastOpenGeneration = generation
             isOpening = true
             HandlerThread("camera-$generation").apply {
                 start()
@@ -716,12 +846,18 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
          * Close camera
          */
         fun closeCamera() {
-            // ★ 先自增代际号：让所有已排队但尚未执行的 START/STOP 消息立即过期
+            // ★ 先自增代际号：让所有已排队但尚未执行的 START 消息立即过期
             val generation = ++mCameraGeneration
-            mCameraHandler?.obtainMessage(MSG_STOP_PREVIEW, generation, 0)?.sendToTarget()
-            mCameraThread?.quitSafely()
-            mCameraThread = null
+            // ★ 关闭一旦发起即视为“未打开/打开中”结束，避免上层长时间卡在“正在打开”判断
+            isOpening = false
+            // ★ 先取出当前线程/Handler 再置空：旧实现只从字段投递，重复调用时第二次取不到
+            //   handler 而无法再次投递；同时本地引用确保本次 stop 必达当前存活线程
+            val handler = mCameraHandler
+            val thread = mCameraThread
             mCameraHandler = null
+            mCameraThread = null
+            handler?.obtainMessage(MSG_STOP_PREVIEW, generation, 0)?.sendToTarget()
+            thread?.quitSafely()
         }
 
         /**

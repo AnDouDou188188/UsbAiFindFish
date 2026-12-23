@@ -84,6 +84,7 @@ dependencies {
     implementation "com.github.bumptech.glide:okhttp3-integration:4.10.0"
     api "com.github.zjupure:webpdecoder:2.0.4.12.0"
     implementation 'com.tencent:mmkv:1.2.12'
+    implementation 'pl.droidsonroids.gif:android-gif-drawable:1.2.23'
     implementation project(':libausbc')
     implementation project(':indicatorseekbar')
     // ★ 新增：让 app 能直接访问 com.ayf.uvc.UVCCamera

@@ -27,6 +27,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -102,6 +103,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mPinchStartZoom = 1.0f
     // ★ 当前实际生效的变焦倍率（捏合/滑条统一入口写入，手势结束据此持久化）
     private var mCurrentZoom = 1.0f
+    // ★ 变焦日志节流：记录上次已打印的倍率（避免拖滑条时刷屏）
+    private var mLastLoggedZoom = 1.0f
     private var mScaleDetector: android.view.ScaleGestureDetector? = null
 
     private var mPhoneBurstRunning = false
@@ -140,6 +143,47 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     //   mSavedUsbDevice 不持久化（重建后为 null）；用本标志区分"正在打开"与"确实没连"，
     //   onResume 恢复逻辑据此避免打断注册回放/授权弹窗流程（防止重复开相机导致连接错乱/黑屏）
     private var mUsbOpening = false
+
+    // ★ USB 接入进度阶段（onUsbProgress 回调写入，用于展示 [1/4]..[4/4] 进度并防止陈旧定时器覆盖文案）
+    private var mUsbStage = USB_STAGE_IDLE
+
+    // ★ USB 热插拔即时轮询（150ms，仅 USB 源前台运行）：
+    //   不依赖系统广播/USBMonitor 的 2s 轮询，做到「一插入立即提示、一拔出立即全黑」
+    private var mUsbPollLastNode: String? = null
+    private var mUsbPollFoundAt = 0L
+    private var mUsbPollOpenTriedAt = 0L
+
+    // ★ USB 打开失败后的有限次自动退避重试（避免一次接口占用/打开失败就永久停在“打开失败”）
+    private var mUsbAutoRetryCount = 0
+    private var mLastCameraErrorAt = 0L
+    private val mUsbAutoRetryRunnable = Runnable { performUsbAutoRetry() }
+
+    // ★ 由 USB 摄像头插入唤起（系统 USB_DEVICE_ATTACHED / MainActivity.onNewIntent）时置位：
+    //   页面恢复/渲染就绪后主动切到 USB 源并打开画面
+    private var mPendingUsbWake = false
+    // ★ 唤醒请求因 USBMonitor 刚注册（等待回放 attach）被暂缓时的重试任务
+    private val mUsbWakeRetryRunnable = Runnable {
+        if (isAdded && !isDetached && mIsResumed && mPendingUsbWake) {
+            processUsbWakeRequest()
+        }
+    }
+    private val mUsbPollRunnable = object : Runnable {
+        override fun run() {
+            try { pollUsbHotPlug() } catch (t: Throwable) { Logger.w(TAG, "pollUsbHotPlug failed", t) }
+            mMainHandler.postDelayed(this, USB_POLL_INTERVAL_MS)
+        }
+    }
+
+    // ★ OTG Host 接入早期提示的超时回落：仅插入非摄像头 OTG 设备时避免常驻「正在连接…」
+    private val mUsbEarlyHintTimeout = Runnable {
+        if (!isAdded || isDetached) return@Runnable
+        if (mSource != CameraSource.USB) return@Runnable
+        if (mUsbStage == USB_STAGE_FOUND && findLiveUvcDevice() == null) {
+            Logger.i(TAG, "usb early hint timeout, no camera enumerated, restore disconnected")
+            mUsbStage = USB_STAGE_IDLE
+            showLoading("未连接\n请插入 USB 摄像头")
+        }
+    }
 
     // ★ 最近一条媒体（照片/视频）的 content Uri：点相册缩略图时直达系统图库对应条目
     @Volatile private var mLastMediaUri: Uri? = null
@@ -188,7 +232,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * 当前模型的全部识别类别。
      * ★ 旧实现只读 native getClassNames()：进程刚启动/相机未打开时 native 还没加载模型，
      *   g_class_names 为空 → 回退 FALLBACK_CLASSES（飞盘/风筝/雨伞/鸟 4 个 COCO 类），
-     *   与当前模型（yolo26m_640 80 类 / fishm_640 20 类）完全不符，弹窗里也看不到真正的类名。
+     *   与当前模型（fishn_640 27 类 / yolo26n_640 80 类）完全不符，弹窗里也看不到真正的类名。
      *   现在与本地设置的当前模型同源：native 已加载同名模型时用 native 列表（与识别输出
      *   label 严格对齐），否则直接读 assets/{model}.txt（与 native initYolo 的类别来源相同）。
      */
@@ -222,6 +266,17 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private var mPicSaturation = 0
     private var mPicSharpness = 0
     private var mDrawBoxesEnabled = true
+
+    // ★ 曲面纠正（USB 广角/环视镜头桶形畸变矫正）：默认关闭，强度 0..1
+    private var mFisheyeEnabled = false
+    private var mFisheyeStrength = 0.35f
+    // ★ 物体距离估算：默认开启；镜头视场角 FOV（度）
+    private var mDistanceEnabled = true
+    private var mDistFovDeg = 120f
+    // ★ 去水增强（水下自适应）：默认开启，自动检测水域并去除蓝绿偏色/浑浊雾化
+    private var mWaterRemoveEnabled = true
+    // ★ 去水强度档位：0=柔和 1=标准 2=强 3=极致
+    private var mWaterRemoveLevel = 1
 
     // ★ 拍照快门“咔嚓”音效（MediaPlayer 播放系统 camera_click，USAGE_MEDIA → 跟随系统媒体音量）
     private var mShutterPlayer: MediaPlayer? = null
@@ -377,6 +432,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mViewBinding.captureBtn.setCaptureMode(mCameraMode)
         updateAllButtonUI()
         updateSourceButtonUI()
+        // ★ HUD「画面」胶囊状态初值（增强 / 曲面纠正开关）
+        updatePictureChipStatus()
         // ★ 变焦信息行初值（对齐鸿蒙：未打开前先显示上次保存的变焦倍率）
         updateZoomValue(settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f))
 
@@ -464,9 +521,28 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         val srcOrd = settingsPrefs.getInt(KEY_CAMERA_SOURCE, CameraSource.USB.ordinal)
         mSource = CameraSource.values().getOrElse(srcOrd) { CameraSource.USB }
+        // ★ 由 USB 摄像头插入唤起（冷启动/后台被系统拉起）：无论上次停留哪个源，都强制切回 USB
+        val fromUsbAttach = arguments?.getBoolean(MainActivity.EXTRA_FROM_USB_ATTACH, false) == true
+        if (fromUsbAttach) {
+            if (mSource != CameraSource.USB) {
+                mSource = CameraSource.USB
+                settingsPrefs.edit().putInt(KEY_CAMERA_SOURCE, CameraSource.USB.ordinal).apply()
+            }
+            mPendingUsbWake = true
+            resetUsbRetryState()
+        }
         updateSourceButtonUI()
+        updateStatusHud()
 
         if (mSource == CameraSource.USB) {
+            // ★ 立即显示「正在连接 USB 摄像头…」：旧实现要等 findLiveUvcDevice() 非空才展示，
+            //   而冷启动瞬间系统设备枚举可能尚未完成（实测启动后近 300ms 才可见），
+            //   HUD 会停在泛化的「加载中…」上，用户感觉连接提示出现很慢。
+            //   现在无条件先进 [1/4] 阶段，无设备时由超时/就绪回调修正为「未连接」。
+            if (!isCameraOpened() && !isCameraOpening()) {
+                mUsbStage = USB_STAGE_FOUND
+                showLoading(usbStageText(USB_STAGE_FOUND))
+            }
             // ★ 标记 USB 打开流程进行中：USBMonitor.register 会对已插设备回放 attach 事件
             //   （折叠屏 Activity 重建后的自动恢复通道），回放完成前 onResume 不再重复触发
             mUsbOpening = true
@@ -477,12 +553,26 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             // ★ 兜底复位：监听器已在册时 registerMultiCamera 会直接返回，USBMonitor 也就
             //   不会再回放 attach（它只对新设备回放），mUsbOpening 会永远停在 true，
             //   导致 onResume 的恢复分支永远跳过。这里在超时后强制复位，由 onResume 接手。
+            // ★ 3000→1500：冷启动立即回放 attach 后仍无进展时更快主动接管
             mMainHandler.postDelayed({
                 if (mUsbOpening && !isCameraOpened() && !isCameraOpening()) {
                     Logger.i(TAG, "usbOpening flag timeout, reset to allow resume recovery")
                     mUsbOpening = false
+                    // ★ 未被 USBMonitor 回放接管的 USB 唤醒请求：复位后立即主动打开
+                    if (mPendingUsbWake && mRenderHandled && mIsResumed) {
+                        processUsbWakeRequest()
+                    } else if (mSource == CameraSource.USB && mIsResumed) {
+                        if (findLiveUvcDevice() != null) {
+                            // ★ 设备在线但回放/广播均未推进打开：复位后立即主动补走打开流程
+                            tryAutoOpenUsb()
+                        } else if (mUsbStage <= USB_STAGE_FOUND) {
+                            // ★ 无设备：把 initData 立即展示的 [1/4] 占位修正为未连接
+                            mUsbStage = USB_STAGE_IDLE
+                            showLoading("未连接\n请插入 USB 摄像头")
+                        }
+                    }
                 }
-            }, 3000L)
+            }, 1500L)
         }
 
         super.initData()
@@ -524,9 +614,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     override fun onResume() {
         super.onResume()
         mIsResumed = true
+        // ★ USB 源启动热插拔即时轮询（前台运行）
+        if (mSource == CameraSource.USB) startUsbHotPlugPoll()
         if (!mRenderHandled || !isAdded || isDetached) return
         mMainHandler.postDelayed({
             if (!isAdded || isDetached || !mIsResumed) return@postDelayed
+            // ★ 被 USB 插入唤起（冷启动/后台 onNewIntent）：优先处理，切到 USB 源并打开画面
+            if (mPendingUsbWake) {
+                processUsbWakeRequest()
+                return@postDelayed
+            }
             when (mSource) {
                 CameraSource.USB -> {
                     if (isCameraOpened() || isCameraOpening() || mUsbOpening) return@postDelayed
@@ -551,7 +648,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                     }
                 }
             }
-        }, 500L)
+            // ★ 500→100：渲染就绪后尽快恢复打开流程/未连接提示，减少启动等待
+        }, 100L)
     }
 
     /**
@@ -560,6 +658,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     override fun onPause() {
         super.onPause()
         mIsResumed = false
+        stopUsbHotPlugPoll()
     }
 
     /**
@@ -618,17 +717,58 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val ctx = context ?: return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
-                if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+                val data = intent ?: return
+                val action = data.action ?: return
+                // ★ OTG 接入早期提示：系统枚举扩展坞/转接器上的摄像头可能滞后数秒
+                //   （实测带 AX88179A 网卡的 OTG 扩展坞从插入到 UVC 设备上报约 4.7s），
+                //   收到 Host 接入信号就立刻显示「正在连接 USB 摄像头…」，不让用户干等
+                if (action == ACTION_USB_STATE) {
+                    if (data.getBooleanExtra(EXTRA_USB_HOST_CONNECTED, false)) {
+                        onUsbHostConnectedEarly()
+                    }
+                    return
+                }
+                if (action == ACTION_SAMSUNG_OTG_CABLE) {
+                    if ("On".equals(data.getStringExtra(EXTRA_SAMSUNG_OTG_CONNECT), ignoreCase = true)) {
+                        onUsbHostConnectedEarly()
+                    }
+                    return
+                }
+                // ★ 同时监听拔出广播：收到即同步推全黑（见 handleUsbDetachBroadcast）
+                if (action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
+                    handleUsbDetachBroadcast(usbDeviceFrom(data))
+                    return
+                }
+                if (action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
                 if (!isAdded || isDetached) return
-                val device = usbDeviceFrom(intent)
-                Logger.i(TAG, "usb attach broadcast: ${device?.deviceName} (${device?.vendorId}/${device?.productId}) source=$mSource")
-                // ★ 只响应真正的 UVC 视频设备（重要）：旧实现不校验设备类型，扩展牵里的
-                //   ASIX 网卡（0x0B95:0x1790）等非视频设备每 1-2 秒重枚举一次，在手机源下
-                //   反复触发「检测到 USB 摄像头，正在切换」→ 预览反复跳源/闪烁。
-                //   过滤条件与 pickLiveUsbCamera 一致（USB_CLASS_VIDEO 接口）。
-                if (device == null || !CameraUtils.isUsbCamera(device)) return
-                // 已在 USB 源：USBMonitor 会完成授权/打开，这里不插手
-                if (mSource == CameraSource.USB) return
+                val device = usbDeviceFrom(data)
+                // ★ OTG 转接/扩展坞等非摄像头设备（典型：AX88179A USB 网卡 003/003）：
+                //   必须在任何摄像头流程前尽早忽略，避免日志误导与无谓处理；
+                //   同时立即触发一次热插拔轮询，确保与网卡先后枚举的 USB 摄像头被马上识别
+                if (device == null || !CameraUtils.isUsbCamera(device)) {
+                    if (device != null) handleNonCameraUsbAttach(device)
+                    mMainHandler.post {
+                        if (isAdded && !isDetached && mSource == CameraSource.USB) pollUsbHotPlug()
+                    }
+                    return
+                }
+                Logger.i(TAG, "usb attach broadcast: ${device.deviceName} (${device.vendorId}/${device.productId}) source=$mSource")
+                // ★ 已确认是 UVC 摄像头（非摄像头已在上面尽早分流）：
+                //   扩展牵里的 ASIX 网卡（0x0B95:0x1790）等非视频设备不得再触发「检测到 USB 摄像头」
+                //   或自动切源，否则在手机源下会反复跳源/闪烁。
+                // ★ 已在 USB 源：立即提示「检测到 USB 摄像头」并延时推进打开（与热插拔轮询共用入口），
+                //   不再依赖 USBMonitor 2 秒轮询，解决「重新插入要等很久才显示 USB 连接提示」
+                if (mSource == CameraSource.USB) {
+                    // ★ 广播 onReceive 已在主线程，直接执行（旧实现再 post 一次多排一轮消息队列）
+                    // ★ 不要求前台（mIsResumed）：插入瞬间界面可能正处于 SplashActivity/
+                    //   权限弹窗的切换过渡，丢弃会把「正在连接 USB 摄像头…」提示吞掉；
+                    //   onUsbPluggedIn 只更新提示与时间戳，不触发打开动作，后台执行无副作用
+                    val live = findLiveUvcDevice() ?: device
+                    mUsbPollLastNode = live.deviceName
+                    resetUsbRetryState()
+                    onUsbPluggedIn(live)
+                    return
+                }
                 mMainHandler.post {
                     if (!isAdded || isDetached || !mIsResumed) return@post
                     if (isCapturingVideoOrAudio) {
@@ -640,7 +780,13 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 }
             }
         }
-        val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            // ★ 仅用于 OTG 接入早期提示（摄像头枚举完成前的过渡信号）
+            addAction(ACTION_USB_STATE)
+            addAction(ACTION_SAMSUNG_OTG_CABLE)
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -650,6 +796,82 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             mUsbAttachReceiver = receiver
         } catch (t: Throwable) {
             Logger.w(TAG, "register usb attach watcher failed", t)
+        }
+    }
+
+    /**
+     * ★ 处理非摄像头 USB 设备接入（典型：OTG 扩展坞/转接器上的 USB 网卡，如 AX88179A）：
+     *   只记录明确的忽略日志，绝不进入授权/打开/连接进度流程；
+     *   HUD 不做任何提示，避免干扰真正的 USB 摄像头连接过程。
+     */
+    private fun handleNonCameraUsbAttach(device: UsbDevice) {
+        if (CameraUtils.isUsbNetworkDevice(device)) {
+            val label = CameraUtils.usbDeviceDisplayName(device)
+            Logger.i(TAG, "usb attach ignored (usb network device): ${device.deviceName} (${device.vendorId}/${device.productId}) label=$label source=$mSource")
+        } else {
+            Logger.i(TAG, "usb attach ignored (non-camera): ${device.deviceName} (${device.vendorId}/${device.productId}) source=$mSource")
+        }
+    }
+
+    /**
+     * ★ OTG Host 接入早期提示（紧接物理插入，早于摄像头枚举）：
+     *   Android 枚举 OTG 扩展坞上的下级设备存在数秒滞后，若等 ACTION_USB_DEVICE_ATTACHED
+     *   到达才刷 HUD，用户会觉得「插了半天才显示正在连接」。这里在 Host 接入信号到达时
+     *   立刻展示「[1/4] 正在连接 USB 摄像头…」，摄像头真正接入后由正常流程无缝接管。
+     */
+    private fun onUsbHostConnectedEarly() {
+        if (!isAdded || isDetached) return
+        if (mSource != CameraSource.USB) return
+        // 已有摄像头在线 / 已在请求授权或打开流程：交给正常流程推进，不重复刷提示
+        if (findLiveUvcDevice() != null) return
+        if (mUsbStage == USB_STAGE_REQUEST || mUsbStage == USB_STAGE_CONNECT ||
+            mUsbStage == USB_STAGE_OPENING) return
+        Logger.i(TAG, "usb host connected (early hint): show connecting prompt before camera enumeration")
+        mUsbStage = USB_STAGE_FOUND
+        showLoading(usbStageText(USB_STAGE_FOUND))
+        // ★ 超时回落：仅插了非摄像头 OTG 设备（充电线/键鼠等）时避免一直停在「正在连接…」
+        mMainHandler.removeCallbacks(mUsbEarlyHintTimeout)
+        mMainHandler.postDelayed(mUsbEarlyHintTimeout, USB_EARLY_HINT_TIMEOUT_MS)
+    }
+
+    /**
+     * ★ 处理系统 USB 拔出广播（ACTION_USB_DEVICE_DETACHED，主线程同步执行）：
+     *   旧实现只监听插入广播，拔出只能等 USBMonitor 回调链（UsbControlBlock.close →
+     *   onDisconnect → 主线程 post → DemoFragment 再 post）或 350ms 轮询兜底，画面消失慢半拍。
+     *   现在在收到广播的第一时间直接推全黑并更新提示。
+     */
+    private fun handleUsbDetachBroadcast(device: UsbDevice?) {
+        if (!isAdded || isDetached) return
+        // ★ 非摄像头设备（如 OTG 网卡）拔出：仅记录忽略日志，
+        //   绝不触碰摄像头轮询状态/画面/HUD，避免干扰摄像头识别或预览
+        if (device != null && !CameraUtils.isUsbCamera(device)) {
+            if (CameraUtils.isUsbNetworkDevice(device)) {
+                val label = CameraUtils.usbDeviceDisplayName(device)
+                Logger.i(TAG, "usb detach ignored (usb network device): ${device.deviceName} (${device.vendorId}/${device.productId}) label=$label source=$mSource")
+            } else {
+                Logger.i(TAG, "usb detach ignored (non-camera): ${device.deviceName} (${device.vendorId}/${device.productId}) source=$mSource")
+            }
+            return
+        }
+        Logger.i(TAG, "usb detach broadcast: ${device?.deviceName} (${device?.vendorId}/${device?.productId}) source=$mSource")
+        if (mSource != CameraSource.USB) return
+        // ★ 多 UVC 摄像头保护：拔出的不是当前正在预览的设备且仍有在线设备时不打断当前画面
+        val curNode = mSavedUsbDevice?.deviceName
+        if (device != null && curNode != null && device.deviceName != curNode &&
+            findLiveUvcDevice() != null) return
+        clearUsbWakePending()
+        resetUsbRetryState()
+        mUsbPollLastNode = null
+        mUsbPollFoundAt = 0L
+        mUsbOpening = false
+        mUsbStage = USB_STAGE_IDLE
+        // ★ 先同步推全黑 + 未连接文案（不调用 isCameraOpened()/getCurrentCamera()，
+        //   避免 future.get 阻塞主线程），关闭残留会话放到下一轮消息执行
+        blackoutPreview()
+        showLoading("未连接\n请插入 USB 摄像头")
+        mMainHandler.post {
+            if (!isAdded || isDetached || mSource != CameraSource.USB) return@post
+            try { closeCamera() } catch (_: Throwable) {}
         }
     }
 
@@ -682,13 +904,22 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     private fun onRenderReady() {
         if (!isViewAlive()) return
 
+        if (mPendingUsbWake) {
+            processUsbWakeRequest()
+            return
+        }
         if (mSource != CameraSource.USB) {
             mMainHandler.postDelayed({
                 if (isAdded && !isDetached) applySource(mSource, force = true)
             }, 600L)
         } else {
             val hud = mViewBinding.statusHudView
-            if (hud.message.isNullOrEmpty() || hud.message?.contains("加载中") == true) {
+            val liveDev = findLiveUvcDevice() ?: pickLiveUsbCamera()
+            if ((mUsbStage == USB_STAGE_IDLE || mUsbStage == USB_STAGE_FOUND) && liveDev == null) {
+                // ★ 无设备（含 initData 先展示的 [1/4] 占位）：明确提示未连接
+                mUsbStage = USB_STAGE_IDLE
+                showLoading("未连接\n请插入 USB 摄像头")
+            } else if (hud.message.isNullOrEmpty() || hud.message?.contains("加载中") == true) {
                 hud.messageColor = COLOR_NEUTRAL
                 hud.message = "${camTag()} 就绪"
             }
@@ -750,17 +981,383 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
+     * USB 接入进度回调（来自 USBMonitor/CameraFragment，可能在工作线程）：
+     * 转为主线程展示明显的分阶段进度提示 [1/4]..[4/4]，失败阶段（断开/拒绝）给出红色提示。
+     *
+     * @param stage USB_STAGE_* 阶段常量
+     * @param msg 阶段/失败说明
+     */
+    override fun onUsbProgress(stage: Int, msg: String) {
+        Logger.i(TAG, "onUsbProgress: stage=$stage msg=$msg")
+        // ★ 拔出/失败在主线程同步刷新画面：旧实现无条件再 post 一次到主线程，
+        //   回调本身已在主线程时仍多排一轮消息队列，黑屏延迟一帧以上
+        if (stage == USB_STAGE_FAILED && Looper.myLooper() == Looper.getMainLooper()) {
+            handleUsbProgressOnMain(stage, msg)
+            return
+        }
+        mMainHandler.post { handleUsbProgressOnMain(stage, msg) }
+    }
+
+    /** USB 接入进度主线程处理体（见 [onUsbProgress]） */
+    private fun handleUsbProgressOnMain(stage: Int, msg: String) {
+        if (!isAdded || isDetached) return
+        if (mSource != CameraSource.USB) return
+        // ★ 已出画面时只拦截中途阶段的文案覆盖；FOUND（新设备接入）与 FAILED（拔出/拒绝）必须放行，
+        //   否则拔插后旧会话残留 isCameraOpened=true 会把新设备的「检测到 USB 摄像头」提示吞掉
+        if (stage != USB_STAGE_FAILED && stage != USB_STAGE_FOUND && isCameraOpened()) return
+        if (stage == USB_STAGE_FOUND) {
+            // ★ 收到 FOUND 说明 attach 已到达：打开流程由后续回调/轮询推进，复位 mUsbOpening
+            mUsbOpening = false
+        }
+        if (stage == USB_STAGE_FOUND && isCameraOpened()) {
+            val live = findLiveUvcDevice()
+            val curNode = mSavedUsbDevice?.deviceName
+            // 已出画面的就是当前在线设备：忽略重复 FOUND
+            if (live != null && curNode == live.deviceName) return
+            // 旧会话与新插设备节点不一致：关闭陈旧会话，交给轮询/后续回调重新打开
+            Logger.i(TAG, "onUsbProgress FOUND with stale session ($curNode vs ${live?.deviceName})")
+            try { closeCamera() } catch (_: Throwable) {}
+            blackoutPreview()
+        }
+        mUsbStage = stage
+        // 打开流程已推进（授权/连接/等待画面）：清理尚未消费的唤醒标记
+        if (stage == USB_STAGE_REQUEST || stage == USB_STAGE_CONNECT || stage == USB_STAGE_OPENING) {
+            clearUsbWakePending()
+        }
+        when (stage) {
+            USB_STAGE_FOUND, USB_STAGE_REQUEST, USB_STAGE_CONNECT, USB_STAGE_OPENING -> {
+                showLoading(usbStageText(stage))
+            }
+            USB_STAGE_FAILED -> {
+                // ★ 拔出/失败：先推全黑画面，避免残留最后一帧
+                blackoutPreview()
+                showTip(msg.ifEmpty { "USB 连接异常" }, isError = true, durationMs = 3500L)
+                // ★ 断开类失败直接判定未连接：拔出瞬间 UsbManager.deviceList 可能尚未移除，
+                //   旧实现用 findLiveUvcDevice()==null 判断会误显示「连接异常」
+                val disconnected = msg.contains("断开") || msg.contains("拔出")
+                if (disconnected || findLiveUvcDevice() == null) {
+                    showLoading("未连接\n请插入 USB 摄像头")
+                } else {
+                    showLoading("USB 摄像头连接异常\n${msg.ifEmpty { "请重新插拔摄像头后重试" }}")
+                }
+            }
+        }
+    }
+
+    /**
+     * 生成 USB 接入分阶段进度文案（[1/4]..[4/4]）。
+     *
+     * @param stage 当前阶段（USB_STAGE_*）
+     * @param extraHint 追加到末尾的附加提示（如长时间无响应提示）
+     */
+    private fun usbStageText(stage: Int, extraHint: String = ""): String {
+        val stageLine = when (stage) {
+            USB_STAGE_FOUND -> "[1/4] 正在连接 USB 摄像头…"
+            USB_STAGE_REQUEST -> "[2/4] 正在请求 USB 授权…\n如弹出系统窗口请点「允许」"
+            USB_STAGE_CONNECT -> "[3/4] 授权已通过，正在打开设备…"
+            USB_STAGE_OPENING -> "[4/4] 设备已打开，正在等待画面输出…"
+            else -> "[1/4] 等待 USB 摄像头接入…\n请插入摄像头"
+        }
+        return if (extraHint.isEmpty()) "USB 接入进度\n$stageLine"
+        else "USB 接入进度\n$stageLine\n$extraHint"
+    }
+
+    /**
+     * ★ 推送全黑画面：隐藏预览容器内的预览/叠加视图并把容器背景置黑，
+     *   解决 USB 拔出/关闭后 TextureView 残留最后一帧的问题。
+     *   下次 handleCameraOpened 会恢复子视图可见与透明背景。
+     */
+    private fun blackoutPreview() {
+        if (!isViewAlive()) return
+        val container = mViewBinding.cameraViewContainer
+        container.setBackgroundColor(Color.BLACK)
+        for (i in 0 until container.childCount) {
+            val v = container.getChildAt(i)
+            if (v is TextureView || v is SurfaceView || v is IAspectRatio || v is DetectionOverlayView) {
+                v.visibility = View.INVISIBLE
+            }
+        }
+    }
+
+    /** ★ 同步「画面」胶囊的简要状态提示（是否开启增强 / 曲面纠正 / 去水） */
+    private fun updatePictureChipStatus() {
+        if (!isViewAlive()) return
+        mViewBinding.statusHudView.apply {
+            pictureEnhanceOn = mPicEnhanceMode == 1
+            pictureFisheyeOn = mFisheyeEnabled
+            pictureWaterRemoveOn = mWaterRemoveEnabled
+        }
+    }
+
+    /** 直接枚举系统 UsbManager 查找在线 UVC 摄像头（不依赖 USBMonitor 是否注册） */
+    private fun findLiveUvcDevice(): UsbDevice? = try {
+        val usbManager = context?.getSystemService(Context.USB_SERVICE) as? UsbManager
+        usbManager?.deviceList?.values?.firstOrNull { CameraUtils.isUsbCamera(it) }
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 启动 USB 热插拔即时轮询（幂等） */
+    private fun startUsbHotPlugPoll() {
+        mMainHandler.removeCallbacks(mUsbPollRunnable)
+        // ★ 立即执行首次轮询：旧实现要等一个间隔（350ms）才首次检查，冷启动/切源白白拖一拍
+        mMainHandler.post(mUsbPollRunnable)
+    }
+
+    /** 停止 USB 热插拔即时轮询 */
+    private fun stopUsbHotPlugPoll() {
+        mMainHandler.removeCallbacks(mUsbPollRunnable)
+    }
+
+    /**
+     * USB 热插拔即时轮询（仅 USB 源前台运行时执行，150ms 一次）。
+     *
+     * 为什么需要：系统 ATTACHED/DETACHED 广播可能延迟或丢失，USBMonitor 自身轮询间隔长达 2s，
+     * 导致「插上要等很久才提示」「拔出后画面残留」。这里直接枚举 UsbManager 设备：
+     *   - 发现新的 UVC 节点 → 立即提示并延时推进打开；
+     *   - 设备消失 → 立即推全黑画面 + 未连接提示，并关闭残留旧会话；
+     *   - 旧会话节点与在线节点不一致 → 关闭陈旧会话重新打开。
+     */
+    private fun pollUsbHotPlug() {
+        if (!isAdded || isDetached || !mIsResumed) return
+        if (mSource != CameraSource.USB) {
+            mUsbPollLastNode = null
+            return
+        }
+        val live = findLiveUvcDevice()
+        val node = live?.deviceName
+        val prev = mUsbPollLastNode
+        if (node != prev) {
+            Logger.i(TAG, "usb hotplug poll: node $prev -> $node")
+            mUsbPollLastNode = node
+            if (live != null) {
+                resetUsbRetryState()
+                onUsbPluggedIn(live)
+            } else {
+                onUsbUnplugged()
+            }
+            return
+        }
+        // 节点未变：之前发现的设备还没推进打开（等提示短暂展示），到点自动推进
+        if (live != null && mUsbPollFoundAt > 0L && mUsbAutoRetryCount == 0
+            && SystemClock.elapsedRealtime() - mUsbPollFoundAt >= USB_POLL_OPEN_DELAY_MS) {
+            if (!isCameraOpened() && !isCameraOpening() && !mUsbOpening) {
+                tryAutoOpenUsb()
+            }
+        }
+    }
+
+    /**
+     * 轮询/广播发现 UVC 设备在线（新插入或切回 USB 源后首次发现）：
+     * 立即提示「检测到 USB 摄像头」，并标记延时点自动推进打开。
+     */
+    private fun onUsbPluggedIn(device: UsbDevice) {
+        if (isCameraOpened() || isCameraOpening()) {
+            // 已出画面/打开中：仅当当前会话不是这台设备（拔出后旧会话残留）才重置重开
+            val curNode = try {
+                mSavedUsbDevice?.deviceName ?: getCurrentCamera()?.getUsbDevice()?.deviceName
+            } catch (_: Throwable) { null }
+            if (curNode != null && curNode != device.deviceName) {
+                Logger.i(TAG, "usb hotplug: stale session $curNode vs live ${device.deviceName}, reset")
+                try { closeCamera() } catch (_: Throwable) {}
+                blackoutPreview()
+                if (mUsbStage <= USB_STAGE_FOUND) {
+                    mUsbStage = USB_STAGE_FOUND
+                    showLoading(usbStageText(USB_STAGE_FOUND))
+                }
+                mUsbPollFoundAt = SystemClock.elapsedRealtime()
+            }
+            return
+        }
+        // 未打开：立即显示接入提示（不等 USBMonitor 的 2 秒轮询）
+        if (mUsbStage <= USB_STAGE_FOUND) {
+            mUsbStage = USB_STAGE_FOUND
+            showLoading(usbStageText(USB_STAGE_FOUND))
+        }
+        mUsbPollFoundAt = SystemClock.elapsedRealtime()
+    }
+
+    /** 设备从 USB 拔出（轮询先于系统广播发现）：立即推全黑，关闭残留旧会话 */
+    private fun onUsbUnplugged() {
+        Logger.i(TAG, "usb hotplug: camera unplugged, push black frame + reset")
+        clearUsbWakePending()
+        resetUsbRetryState()
+        mUsbOpening = false
+        blackoutPreview()
+        mUsbPollFoundAt = 0L
+        if (isCameraOpened() || isCameraOpening()) {
+            // ★ 关闭残留的旧会话：否则重插后 isCameraOpened() 仍为 true，
+            //   会拦截新设备的接入提示并让打开流程直接跳过
+            try { closeCamera() } catch (_: Throwable) {}
+        }
+        if (mUsbStage != USB_STAGE_FAILED) {
+            mUsbStage = USB_STAGE_IDLE
+            showLoading("未连接\n请插入 USB 摄像头")
+        }
+    }
+
+    /** 复位 USB 自动重试状态（新设备接入 / 拔出 / 打开成功时调用） */
+    private fun resetUsbRetryState() {
+        mUsbAutoRetryCount = 0
+        mLastCameraErrorAt = 0L
+        try { mMainHandler.removeCallbacks(mUsbAutoRetryRunnable) } catch (_: Throwable) {}
+    }
+
+    /**
+     * ★ USB 打开失败后的退避重试：仅在 USB 源、前台运行且设备仍在线时执行有限次重开。
+     *   每次都走 switchCamera（内部先 closeCamera 再重新申请权限/连接），
+     *   覆盖拔插/切源后接口瞬时占用（BUSY）或一次 open 失败后再也无人驱动的场景。
+     */
+    private fun performUsbAutoRetry() {
+        if (!isAdded || isDetached || !mIsResumed) return
+        if (mSource != CameraSource.USB) return
+        if (isCameraOpened() || isCameraOpening() || mUsbOpening) return
+        val device = findLiveUvcDevice() ?: pickLiveUsbCamera()
+        if (device == null) {
+            mUsbStage = USB_STAGE_IDLE
+            showLoading("未连接\n请插入 USB 摄像头")
+            return
+        }
+        Logger.i(TAG, "usb auto retry $mUsbAutoRetryCount/$USB_MAX_AUTO_RETRY node=${device.deviceName}")
+        mUsbStage = USB_STAGE_FOUND
+        showLoading(usbStageText(USB_STAGE_FOUND, "正在自动重试（$mUsbAutoRetryCount/$USB_MAX_AUTO_RETRY）…"))
+        ensureCameraViewAttached()
+        try { registerMultiCamera() } catch (_: Throwable) {}
+        try {
+            switchCamera(device)
+        } catch (t: Throwable) {
+            Logger.w(TAG, "usb auto retry switchCamera failed", t)
+        }
+    }
+
+    /**
+     * ★ 主界面收到 USB 摄像头插入唤起（MainActivity.onNewIntent）时调用：
+     *   只置位标记并在前台/渲染就绪时处理，不重建 Fragment/Activity，避免界面闪烁或重复入栈。
+     */
+    fun onUsbAttachWake() {
+        mPendingUsbWake = true
+        if (isAdded && !isDetached && mIsResumed && mRenderHandled && isViewAlive()) {
+            mMainHandler.post {
+                if (isAdded && !isDetached && mIsResumed && mPendingUsbWake) {
+                    processUsbWakeRequest()
+                }
+            }
+        }
+    }
+
+    /**
+     * 处理 USB 插入唤起：非 USB 源时自动切到 USB（内部会重建监听与打开流程）；
+     * 已是 USB 源且未打开时立即补走一次打开流程。录像中不打断，只提示。
+     */
+    private fun processUsbWakeRequest() {
+        if (!isAdded || isDetached || !mIsResumed) return
+        if (isCapturingVideoOrAudio) {
+            clearUsbWakePending()
+            showTip("检测到 USB 摄像头，结束录像后可切换", isError = true, durationMs = 3500L)
+            return
+        }
+        Logger.i(TAG, "processUsbWakeRequest source=$mSource opened=${isCameraOpened()} opening=${isCameraOpening()} usbOpening=$mUsbOpening stage=$mUsbStage")
+        if (mSource != CameraSource.USB) {
+            clearUsbWakePending()
+            resetUsbRetryState()
+            showTip("检测到 USB 摄像头，正在切换")
+            applySource(CameraSource.USB, force = false)
+            return
+        }
+        ensureCameraViewAttached()
+        try { registerMultiCamera() } catch (_: Throwable) {}
+        mUsbPollLastNode = null
+        // 已被 USBMonitor 打开流程接管或已有画面：唤醒完成
+        if (isCameraOpened() || isCameraOpening() || mUsbStage >= USB_STAGE_REQUEST) {
+            clearUsbWakePending()
+            return
+        }
+        // ★ 立即显示「正在连接 USB 摄像头…」：即使还要等 USBMonitor 回放（mUsbOpening）
+        //   或后续兜底计时，界面也必须第一时间给出明确的连接中提示
+        if (mUsbStage < USB_STAGE_FOUND) {
+            mUsbStage = USB_STAGE_FOUND
+            showLoading(usbStageText(USB_STAGE_FOUND))
+        }
+        // ★ USBMonitor 刚注册（initData 置 mUsbOpening=true，等待回放已插入设备的 attach）：
+        //   不能把唤醒请求直接丢弃（回放未到达时界面会停在等待），保留标记短等后再查；
+        //   若兜底复位后仍未接管，会由超时回调/本重试主动打开
+        if (mUsbOpening) {
+            Logger.i(TAG, "processUsbWakeRequest deferred, waiting usb monitor replay")
+            try {
+                mMainHandler.removeCallbacks(mUsbWakeRetryRunnable)
+                mMainHandler.postDelayed(mUsbWakeRetryRunnable, 300L)
+            } catch (_: Throwable) {}
+            return
+        }
+        clearUsbWakePending()
+        resetUsbRetryState()
+        if (findLiveUvcDevice() == null && pickLiveUsbCamera() == null) {
+            mUsbStage = USB_STAGE_IDLE
+            showLoading("未连接\n请插入 USB 摄像头")
+            return
+        }
+        if (mUsbStage < USB_STAGE_FOUND) {
+            mUsbStage = USB_STAGE_FOUND
+            showLoading(usbStageText(USB_STAGE_FOUND))
+        }
+        doOpenUsbManual(0)
+    }
+
+    /** 清理 USB 插入唤醒标记（打开流程已接管/完成/断开时调用） */
+    private fun clearUsbWakePending() {
+        mPendingUsbWake = false
+        try { mMainHandler.removeCallbacks(mUsbWakeRetryRunnable) } catch (_: Throwable) {}
+    }
+
+    /** 自动推进 USB 打开流程（仅在尚未进入授权/连接/打开阶段时触发，限频） */
+    private fun tryAutoOpenUsb() {
+        if (mUsbStage != USB_STAGE_IDLE && mUsbStage != USB_STAGE_FOUND && mUsbStage != USB_STAGE_FAILED) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - mUsbPollOpenTriedAt < USB_POLL_OPEN_GAP_MS) return
+        mUsbPollOpenTriedAt = now
+        mUsbPollFoundAt = 0L
+        // 幂等：确保 USB 监听在册
+        try { registerMultiCamera() } catch (_: Throwable) {}
+        if (mUsbStage == USB_STAGE_IDLE || mUsbStage == USB_STAGE_FAILED) {
+            mUsbStage = USB_STAGE_FOUND
+            showLoading(usbStageText(USB_STAGE_FOUND))
+        }
+        doOpenUsbManual(0)
+    }
+
+    /**
      * 处理相机错误：隐藏加载态并在 HUD 上报错，便于用户定位（如 USB 被占用）。
      *
      * @param msg SDK 返回的错误信息
      */
     private fun handleCameraError(msg: String?) {
         mUsbOpening = false
+        mUsbStage = USB_STAGE_IDLE
+        clearUsbWakePending()
+        mLastCameraErrorAt = SystemClock.elapsedRealtime()
         clearAllCameraState()
-        if (mSource == CameraSource.USB) showLoading("打开失败\n${msg ?: "未知错误"}")
+        // ★ 出错/断开：推全黑画面，避免残留最后一帧
+        blackoutPreview()
         stopAlarm()
         updateStatusHud()
-        showTip("打开错误: ${msg ?: "未知"}", isError = true, durationMs = 3500L)
+        // ★ USB 源且设备仍在线：有限次退避自动重开，避免一次 claim 接口失败/瞬时占用后
+        //   界面永久停在“打开失败”，直到用户拔插才能恢复
+        val live = if (mSource == CameraSource.USB) (findLiveUvcDevice() ?: pickLiveUsbCamera()) else null
+        if (live != null && mUsbAutoRetryCount < USB_MAX_AUTO_RETRY && isAdded && !isDetached) {
+            mUsbAutoRetryCount++
+            val delay = when (mUsbAutoRetryCount) {
+                1 -> 800L
+                2 -> 1500L
+                else -> 2500L
+            }
+            showLoading("连接异常，正在自动重试（$mUsbAutoRetryCount/$USB_MAX_AUTO_RETRY）…")
+            showTip("打开错误: ${msg ?: "未知"}，正在重试", isError = true, durationMs = 2500L)
+            mMainHandler.removeCallbacks(mUsbAutoRetryRunnable)
+            mMainHandler.postDelayed(mUsbAutoRetryRunnable, delay)
+        } else {
+            if (mSource == CameraSource.USB) showLoading("打开失败\n${msg ?: "未知错误"}")
+            showTip("打开错误: ${msg ?: "未知"}", isError = true, durationMs = 3500L)
+        }
     }
 
     /**
@@ -768,6 +1365,13 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun handleCameraClosed() {
         mUsbOpening = false
+        // ★ 打开失败后 closeCamera 的异步收尾会紧跟一个 CLOSED 事件：
+        //   此时不要清掉错误/自动重试提示，否则界面会被瞬间覆盖成“未连接”
+        val suppressUi = mSource == CameraSource.USB &&
+            SystemClock.elapsedRealtime() - mLastCameraErrorAt < 2500L
+        if (!suppressUi) {
+            mUsbStage = USB_STAGE_IDLE
+        }
         // ★ USB 拔出/关闭时若正在录像：底层 muxer 已在 closeCameraInternal→releaseEncodeProcessor
         //   中释放，但 DemoFragment 侧的录制 UI 状态（isCapturingVideoOrAudio/计时器/按钮）
         //   不会收到 onComplete 回调，会永久卡在“录制中”，导致重插后无法再次录像。
@@ -784,10 +1388,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         }
         clearAllCameraState()
-        if (mSource == CameraSource.USB) showLoading("未连接\n请插入 USB 摄像头")
+        // ★ 关闭/拔出：推全黑画面，避免残留最后一帧
+        blackoutPreview()
         stopAlarm()
         updateStatusHud()
-        showTip(safeString(R.string.coledsuccess, "已关闭"), isError = true)
+        if (!suppressUi) {
+            if (mSource == CameraSource.USB) showLoading("未连接\n请插入 USB 摄像头")
+            showTip(safeString(R.string.coledsuccess, "已关闭"), isError = true)
+        } else {
+            Logger.i(TAG, "handleCameraClosed UI suppressed (recent camera error, auto retry pending)")
+        }
     }
 
     /**
@@ -796,6 +1406,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     @SuppressLint("NewApi")
     private fun handleCameraOpened() {
         mUsbOpening = false
+        mUsbStage = USB_STAGE_IDLE
+        clearUsbWakePending()
+        resetUsbRetryState()
         try {
             val dev = getCurrentCamera()?.getUsbDevice()
             if (dev != null) {
@@ -843,8 +1456,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         })
 
         val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
-        // setProgress 会触发 onSeeking → applyZoom，变焦恢复统一走同一入口
-        mViewBinding.brightnessSb.setProgress(lastZoom.coerceIn(1.0f, 4f))
+        // ★ 不能只靠 setProgress 的 onSeeking 回调恢复变焦：IndicatorSeekBar 仅在新旧
+        //   进度不同时才回调；滑条值恰好等于保存倍率时（例如手机源改过倍率再切回 USB）
+        //   会跳过 applyZoom → native g_zoom_scale 残留上一次会话的倍率，画面被中心
+        //   裁剪（看起来被拉近）。这里无条件显式下发一次，applyZoom 内部会同步滑条。
+        applyZoom(lastZoom.coerceIn(1.0f, 4f), persist = false)
+        Logger.i(TAG, "handleCameraOpened: restore zoom=${mCurrentZoom} prefs=$lastZoom fisheye=$mFisheyeEnabled/$mFisheyeStrength")
 
         updateAllButtonUI()
         ensureYoloLoaded()
@@ -1053,23 +1670,25 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         hud.yoloEnabled = mRecognizeEnabled
         // ★ HUD YOLO chip 显示当前模型名（对齐鸿蒙 realModelName：去分辨率后缀）
         hud.yoloModelName = currentModelBaseName()
+        // ★ 「画面」胶囊简要提示增强 / 曲面纠正开关状态
+        updatePictureChipStatus()
     }
 
     /**
-     * 用户当前选择的 YOLO 模型全名（含分辨率后缀，如 yolo26m_640）。
+     * 用户当前选择的 YOLO 模型全名（含分辨率后缀，如 yolo26n_640）。
      *
      * ★ 以本地设置为准，而不是 native 的 getCurrentModel()：
      *   native 的 g_current_model 初始值是旧默认名 yolov26n_320（assets 中并不存在），
      *   在模型尚未加载完成前 HUD / 设置弹窗会把它当“当前模型”显示；
-     *   模型选择器又因这个名字不在列表里而默认选中第一项 fishm_640，
-     *   表现为「HUD 显示 yolov26n，点开实际是 fishm_640」的错乱。
+     *   模型选择器又因这个名字不在列表里而默认选中第一项 fishn_640，
+     *   表现为「HUD 显示 yolov26n，点开实际是 fishn_640」的错乱。
      *   本地设置只在模型切换成功后才写入，始终等于“实际应生效的模型”。
      */
     private fun currentModelName(): String {
         return settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
     }
 
-    /** 当前 YOLO 模型基础名（去掉 _640/_320 后缀，如 yolo26m_640 → yolo26m） */
+    /** 当前 YOLO 模型基础名（去掉 _640/_320 后缀，如 yolo26n_640 → yolo26n） */
     private fun currentModelBaseName(): String {
         return currentModelName().removeSuffix("_640").removeSuffix("_320")
     }
@@ -1135,7 +1754,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             // ★ 常驻变焦信息行：实时刷新当前倍数气泡（>1x 青色高亮，对齐鸿蒙）
             updateZoomValue(v)
         }
-        if (persist) settingsPrefs.edit().putFloat(KEY_ZOOM_SCALE, v).apply()
+        if (kotlin.math.abs(v - mLastLoggedZoom) > 0.05f || persist) {
+            mLastLoggedZoom = v
+            Logger.i(TAG, "applyZoom: ${String.format(Locale.US, "%.2f", v)}x source=$mSource persist=$persist")
+        }
+        if (persist) {
+            // ★ USB 与手机源分开持久化倍率：手机最高 10x、USB 上限 4x，共享同一 key 时
+            //   手机高倍率切回 USB 会被直接套用到 4x，画面突然被拉近
+            val key = if (mSource == CameraSource.USB) KEY_ZOOM_SCALE else KEY_PHONE_ZOOM_SCALE
+            settingsPrefs.edit().putFloat(key, v).apply()
+        }
     }
 
     /**
@@ -1247,6 +1875,13 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mSource = src
         settingsPrefs.edit().putInt(KEY_CAMERA_SOURCE, src.ordinal).apply()
         updateSourceButtonUI()
+        // ★ USB 源启动热插拔即时轮询；其他源停止
+        if (src == CameraSource.USB) {
+            mUsbPollLastNode = null
+            startUsbHotPlugPoll()
+        } else {
+            stopUsbHotPlugPoll()
+        }
 
         mMainHandler.postDelayed({
             if (!isAdded || isDetached) return@postDelayed
@@ -1340,12 +1975,20 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      */
     private fun openUsbCamera() {
         mUsbOpening = true
+        mUsbStage = USB_STAGE_IDLE
         // ★ 修复「YOLO 能识别但屏幕无画面」：切源时 clearAllCameraViews() 会把 initView()
         //   加入容器的唯一 USB 预览视图移除，而 openCamera() 仍使用这个已脱离窗口的
         //   TextureView → SurfaceTexture 与显示层解绑，渲染与识别照常但屏幕黑屏。
         //   打开前把预览视图重新挂回容器。
         ensureCameraViewAttached()
-        showLoading("正在请求 USB 授权…\n如弹出系统窗口请点「允许」")
+        // ★ 设备已在线（切源/重连场景常见）：立即显示「正在连接 USB 摄像头…」，
+        //   而不是误导性的「等待 USB 摄像头接入…请插入摄像头」；无设备才提示等待接入
+        if (findLiveUvcDevice() != null) {
+            mUsbStage = USB_STAGE_FOUND
+            showLoading(usbStageText(USB_STAGE_FOUND))
+        } else {
+            showLoading(usbStageText(USB_STAGE_IDLE))
+        }
         try { registerMultiCamera() } catch (_: Throwable) {}
 
         // ⓪ 快速路径：设备已在线（系统已记住授权）时立即打开，不再固定等 2.5 秒。
@@ -1366,20 +2009,30 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             doOpenUsbManual(0)
         }, 1200L)
 
-        // ② 8s 后仍未打开 → 换更友好的提示（不放弃，继续等到 15s）
+        // ② 8s 后仍未打开 → 在当前阶段文案后追加等待提示（已失败时不覆盖）
         mMainHandler.postDelayed({
             if (!isAdded || isDetached) return@postDelayed
             if (mSource != CameraSource.USB) return@postDelayed
-            if (isCameraOpened()) return@postDelayed
-            showLoading("仍在等待 USB 授权…\n若系统弹窗已出现，请点「允许」；\n若授权已允许但无画面，请重新插拔摄像头")
+            if (isCameraOpened() || isCameraOpening()) return@postDelayed
+            if (mUsbStage == USB_STAGE_FAILED) return@postDelayed
+            val hint = if (pickLiveUsbCamera() == null) {
+                "请插入 USB 摄像头"
+            } else {
+                "若系统弹窗已出现，请点「允许」；若已允许仍无画面，请重新插拔摄像头"
+            }
+            showLoading(usbStageText(mUsbStage, hint))
         }, 8000L)
 
         // ③ 15s 兜底提示
         mMainHandler.postDelayed({
             if (!isAdded || isDetached) return@postDelayed
             if (mSource != CameraSource.USB) return@postDelayed
-            if (isCameraOpened()) return@postDelayed
-            showLoading("USB 仍未响应\n请检查：\n① 是否已允许 USB 权限\n② 摄像头是否插稳\n③ 尝试重新插拔后切换来源")
+            if (isCameraOpened() || isCameraOpening()) return@postDelayed
+            if (mUsbStage == USB_STAGE_FAILED) return@postDelayed
+            showLoading(usbStageText(
+                mUsbStage,
+                "长时间未响应，请检查：\n① 是否已允许 USB 权限\n② 摄像头是否插稳\n③ 尝试重新插拔后重试"
+            ))
         }, 15000L)
     }
     /**
@@ -1394,6 +2047,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         //   旧逻辑只看 isCameraOpened() → 会调 switchCamera 把正在建立的会话拆掉，
         //   导致「永远是正在打开、永远出不了画面」。
         if (isCameraOpened() || isCameraOpening()) return
+        // ★ USBMonitor 自身流程已推进到授权/连接/打开阶段时，不要并发再触发 switchCamera：
+        //   否则会把正在建立的会话关掉再重复请求权限（日志里 stage=2 出现多轮竞态的成因）
+        if (mUsbStage == USB_STAGE_REQUEST || mUsbStage == USB_STAGE_CONNECT || mUsbStage == USB_STAGE_OPENING) {
+            Logger.i(TAG, "doOpenUsbManual skipped, usb flow in progress, stage=$mUsbStage")
+            return
+        }
 
         // ★ 修复「插入失败/不弹授权/死等 27 秒」：旧实现在无实时设备时回退到缓存的
         //   mSavedUsbDevice（已拔出的旧 UsbDevice），对它调 requestPermission ——
@@ -1401,11 +2060,14 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         //   偶尔 hasPermission 命中系统缓存为 true → 直接 openDevice 返回 null →
         //   "could not connect to device"。现在只认实时在线的设备：没有就重试等待，
         //   真正的设备到来由 USBMonitor 的 attach 广播驱动。
-        val device = pickLiveUsbCamera()
+        val device = pickLiveUsbCamera() ?: findLiveUvcDevice()
         if (device == null) {
             // 设备还没识别到（刚插入 / 权限未授予）
             if (retry < MAX_USB_RETRY) {                         // ★ 3 → MAX_USB_RETRY(5)
-                showLoading("等待 USB 设备连接…\n(重试 ${retry + 1}/$MAX_USB_RETRY)")
+                showLoading(usbStageText(
+                    USB_STAGE_IDLE,
+                    "等待设备接入（重试 ${retry + 1}/$MAX_USB_RETRY）…"
+                ))
                 mMainHandler.postDelayed(
                     { doOpenUsbManual(retry + 1) },
                     USB_RETRY_INTERVAL_MS                        // ★ 800 → 2000ms
@@ -1420,11 +2082,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mSavedUsbDevice = device
 
         try {
-            showLoading("正在打开 USB 摄像头…\n如弹出授权窗口请点「允许」")
+            // 按实际权限状态提示对应阶段：已授权 → [3/4]，未授权 → [2/4]
+            val hasPerm = try {
+                (context?.getSystemService(Context.USB_SERVICE) as? UsbManager)
+                    ?.hasPermission(device) == true
+            } catch (_: Throwable) { false }
+            val stage = if (hasPerm) USB_STAGE_CONNECT else USB_STAGE_REQUEST
+            if (stage > mUsbStage) mUsbStage = stage
+            showLoading(usbStageText(stage))
             switchCamera(device)
         } catch (e: Throwable) {
             if (retry < MAX_USB_RETRY) {
-                showLoading("USB 打开重试中 (${retry + 1}/$MAX_USB_RETRY)…")
+                showLoading(usbStageText(mUsbStage, "打开失败，正在重试（${retry + 1}/$MAX_USB_RETRY）…"))
                 mMainHandler.postDelayed(
                     { doOpenUsbManual(retry + 1) },
                     USB_RETRY_INTERVAL_MS                        // ★ 同上
@@ -1526,11 +2195,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                             applyZoom(seekBar.getProgressFloat(), persist = true)
                         }
                     })
-                    val lastZoom = settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1.0f)
-                    // setProgress 会触发 onSeeking → applyZoom
-                    mViewBinding.brightnessSb.setProgress(lastZoom.coerceIn(1.0f, c.getMaxZoom()))
-                    // ★ 会话就绪后立即恢复变焦（对齐鸿蒙：切换摄像头/重开不丢倍率）
-                    mPhoneCamera?.setZoom(lastZoom)
+                    val lastZoom = settingsPrefs.getFloat(KEY_PHONE_ZOOM_SCALE, 1.0f)
+                    // ★ 显式 applyZoom 同步 mCurrentZoom/滑条/手机硬件裁剪（同值 setProgress
+                    //   不会回调 onSeeking，不能作为唯一入口）；手机源使用独立倍率键，
+                    //   避免手机高倍率带回 USB（上限 4x）造成画面突然被拉近
+                    applyZoom(lastZoom.coerceIn(1.0f, c.getMaxZoom()), persist = false)
+                    c.setZoom(lastZoom.coerceIn(1.0f, c.getMaxZoom()))
                     // ★ 对齐鸿蒙 cameraInfo：刷新变焦气泡 + 摄像头名称 + 分辨率（当前/最大）
                     updateZoomValue(mCurrentZoom)
                     updateCameraInfo()
@@ -1978,11 +2648,22 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             UVCCamera.setEnhanceEnabled(mPicEnhanceMode == 1)
             UVCCamera.setPictureParams(mPicBrightness, mPicContrast, mPicSaturation, mPicSharpness)
             UVCCamera.setDrawBoxes(mDrawBoxesEnabled)
+            // ★ 曲面纠正（USB 广角/环视畸变矫正）
+            UVCCamera.setFisheyeEnabled(mFisheyeEnabled)
+            UVCCamera.setFisheyeStrength(mFisheyeStrength)
+            // ★ 物体距离估算（识别框 + 拍照/录像成片叠加）
+            UVCCamera.setDistanceEnabled(mDistanceEnabled)
+            UVCCamera.setCameraFov(mDistFovDeg)
+            // ★ 去水增强（水下自适应去色偏/去雾化，提升识别）
+            UVCCamera.setWaterRemoveEnabled(mWaterRemoveEnabled)
+            UVCCamera.setWaterRemoveLevel(mWaterRemoveLevel)
         } catch (t: Throwable) {
             Logger.e(TAG, "applyPictureSettings failed", t)
         }
         // 手机源识别框同步开关（识别/报警照常运行，仅隐藏框与文字绘制）
         mPhoneOverlay?.recognizeEnabled = mRecognizeEnabled && mDrawBoxesEnabled
+        // ★ 「画面」胶囊简要提示增强 / 曲面纠正开关状态
+        updatePictureChipStatus()
     }
 
     /**
@@ -2008,8 +2689,32 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val sharpnessSb  = view.findViewById<IndicatorSeekBar>(R.id.picSharpnessSb)
         val contrastSb   = view.findViewById<IndicatorSeekBar>(R.id.picContrastSb)
         val saturationSb = view.findViewById<IndicatorSeekBar>(R.id.picSaturationSb)
+        val fisheyeOnBtn = view.findViewById<TextView>(R.id.picFisheyeOnBtn)
+        val fisheyeOffBtn= view.findViewById<TextView>(R.id.picFisheyeOffBtn)
+        val fisheyeTv    = view.findViewById<TextView>(R.id.picFisheyeTv)
+        val fisheyeSb    = view.findViewById<IndicatorSeekBar>(R.id.picFisheyeSb)
+        val distOnBtn    = view.findViewById<TextView>(R.id.picDistOnBtn)
+        val distOffBtn   = view.findViewById<TextView>(R.id.picDistOffBtn)
+        val waterOnBtn   = view.findViewById<TextView>(R.id.picWaterOnBtn)
+        val waterOffBtn  = view.findViewById<TextView>(R.id.picWaterOffBtn)
+        val waterLv0Btn  = view.findViewById<TextView>(R.id.picWaterLv0Btn)
+        val waterLv1Btn  = view.findViewById<TextView>(R.id.picWaterLv1Btn)
+        val waterLv2Btn  = view.findViewById<TextView>(R.id.picWaterLv2Btn)
+        val waterLv3Btn  = view.findViewById<TextView>(R.id.picWaterLv3Btn)
+        val fovTv        = view.findViewById<TextView>(R.id.picFovTv)
+        val fovSb        = view.findViewById<IndicatorSeekBar>(R.id.picFovSb)
         val recommendBtn = view.findViewById<TextView>(R.id.picRecommendBtn)
         val doneBtn      = view.findViewById<TextView>(R.id.picDoneBtn)
+        // ★ Tab 分类：增强 / 色彩 / 镜头 / 识别，一次只显示一个分组，避免面板过长
+        val tabEnhanceBtn   = view.findViewById<TextView>(R.id.picTabEnhanceBtn)
+        val tabColorBtn     = view.findViewById<TextView>(R.id.picTabColorBtn)
+        val tabLensBtn      = view.findViewById<TextView>(R.id.picTabLensBtn)
+        val tabRecognizeBtn = view.findViewById<TextView>(R.id.picTabRecognizeBtn)
+        val tabEnhance      = view.findViewById<View>(R.id.picTabEnhance)
+        val tabColor        = view.findViewById<View>(R.id.picTabColor)
+        val tabLens         = view.findViewById<View>(R.id.picTabLens)
+        val tabRecognize    = view.findViewById<View>(R.id.picTabRecognize)
+        val scrollView      = view.findViewById<View>(R.id.picScrollView)
 
         val dialog = android.app.Dialog(ctx)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -2033,11 +2738,29 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             boxesOnBtn.isSelected = mDrawBoxesEnabled
             boxesOffBtn.isSelected = !mDrawBoxesEnabled
         }
+        fun syncFisheyeUI() {
+            fisheyeOnBtn.isSelected = mFisheyeEnabled
+            fisheyeOffBtn.isSelected = !mFisheyeEnabled
+        }
+        fun syncDistUI() {
+            distOnBtn.isSelected = mDistanceEnabled
+            distOffBtn.isSelected = !mDistanceEnabled
+        }
+        fun syncWaterUI() {
+            waterOnBtn.isSelected = mWaterRemoveEnabled
+            waterOffBtn.isSelected = !mWaterRemoveEnabled
+            waterLv0Btn.isSelected = mWaterRemoveLevel == 0
+            waterLv1Btn.isSelected = mWaterRemoveLevel == 1
+            waterLv2Btn.isSelected = mWaterRemoveLevel == 2
+            waterLv3Btn.isSelected = mWaterRemoveLevel == 3
+        }
         fun syncValueUI() {
             brightnessTv.text = fmtSigned(mPicBrightness)
             sharpnessTv.text = "$mPicSharpness"
             contrastTv.text = fmtSigned(mPicContrast)
             saturationTv.text = fmtSigned(mPicSaturation)
+            fisheyeTv.text = "${(mFisheyeStrength * 100f + 0.5f).toInt()}%"
+            fovTv.text = "${mDistFovDeg.toInt()}°"
         }
         fun persist() {
             settingsPrefs.edit()
@@ -2047,6 +2770,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 .putInt(KEY_PIC_SATURATION, mPicSaturation)
                 .putInt(KEY_PIC_SHARPNESS, mPicSharpness)
                 .putBoolean(KEY_PIC_DRAW_BOXES, mDrawBoxesEnabled)
+                .putBoolean(KEY_FISHEYE_ENABLED, mFisheyeEnabled)
+                .putFloat(KEY_FISHEYE_STRENGTH, mFisheyeStrength)
+                .putBoolean(KEY_DIST_ENABLED, mDistanceEnabled)
+                .putFloat(KEY_DIST_FOV, mDistFovDeg)
+                .putBoolean(KEY_WATER_REMOVE_ENABLED, mWaterRemoveEnabled)
+                .putInt(KEY_WATER_REMOVE_LEVEL, mWaterRemoveLevel)
                 .apply()
         }
 
@@ -2062,12 +2791,38 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         boxesOffBtn.setOnClickListener {
             mDrawBoxesEnabled = false; syncBoxesUI(); applyPictureSettings(); persist()
         }
+        fisheyeOnBtn.setOnClickListener {
+            mFisheyeEnabled = true; syncFisheyeUI(); applyPictureSettings(); persist()
+        }
+        fisheyeOffBtn.setOnClickListener {
+            mFisheyeEnabled = false; syncFisheyeUI(); applyPictureSettings(); persist()
+        }
+        distOnBtn.setOnClickListener {
+            mDistanceEnabled = true; syncDistUI(); applyPictureSettings(); persist()
+        }
+        distOffBtn.setOnClickListener {
+            mDistanceEnabled = false; syncDistUI(); applyPictureSettings(); persist()
+        }
+        waterOnBtn.setOnClickListener {
+            mWaterRemoveEnabled = true; syncWaterUI(); applyPictureSettings(); persist()
+        }
+        waterOffBtn.setOnClickListener {
+            mWaterRemoveEnabled = false; syncWaterUI(); applyPictureSettings(); persist()
+        }
+        // ★ 去水强度档位：0柔和/1标准/2强/3极致，点击即生效
+        listOf(waterLv0Btn to 0, waterLv1Btn to 1, waterLv2Btn to 2, waterLv3Btn to 3).forEach { (btn, lv) ->
+            btn.setOnClickListener {
+                mWaterRemoveLevel = lv; syncWaterUI(); applyPictureSettings(); persist()
+            }
+        }
 
         // 滑条初始化：先设定进度再绑定监听，避免初始回调触发多余下发
         brightnessSb.setProgress((mPicBrightness + 50).toFloat())
         sharpnessSb.setProgress(mPicSharpness.toFloat())
         contrastSb.setProgress((mPicContrast + 50).toFloat())
         saturationSb.setProgress((mPicSaturation + 50).toFloat())
+        fisheyeSb.setProgress((mFisheyeStrength * 100f).toInt().coerceIn(0, 100).toFloat())
+        fovSb.setProgress(mDistFovDeg.toInt().coerceIn(60, 170).toFloat())
 
         /**
          * 绑定一条参数滑条：offset=true 时 0..100 映射到 -50..+50（避免负数 min）。
@@ -2090,6 +2845,27 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         bindSeek(contrastSb, true)    { mPicContrast = it }
         bindSeek(saturationSb, true)  { mPicSaturation = it }
 
+        // ★ 曲面纠正强度：0..100 → 0..1，拖动实时生效（只对 USB 源生效）
+        fisheyeSb.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                mFisheyeStrength = seekParams.progress.coerceIn(0, 100) / 100f
+                syncValueUI()
+                applyPictureSettings()
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) { persist() }
+        })
+        // ★ 镜头视场角 FOV：60..170 度，拖动实时生效
+        fovSb.setOnSeekChangeListener(object : OnSeekChangeListener {
+            override fun onSeeking(seekParams: SeekParams) {
+                mDistFovDeg = seekParams.progress.coerceIn(60, 170).toFloat()
+                syncValueUI()
+                applyPictureSettings()
+            }
+            override fun onStartTrackingTouch(seekBar: IndicatorSeekBar) {}
+            override fun onStopTrackingTouch(seekBar: IndicatorSeekBar) { persist() }
+        })
+
         recommendBtn.setOnClickListener {
             mPicBrightness = PIC_REC_BRIGHTNESS
             mPicSharpness = PIC_REC_SHARPNESS
@@ -2105,11 +2881,35 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             showTip("已应用水下推荐值")
         }
 
+        /**
+         * Tab 切换：0=增强 1=色彩 2=镜头 3=识别。
+         * 控件全部保留在视图树中（仅切换可见性），各 tab 的开关/滑条状态不受切换影响。
+         */
+        fun switchTab(tab: Int) {
+            tabEnhanceBtn.isSelected   = tab == 0
+            tabColorBtn.isSelected     = tab == 1
+            tabLensBtn.isSelected      = tab == 2
+            tabRecognizeBtn.isSelected = tab == 3
+            tabEnhance.visibility   = if (tab == 0) View.VISIBLE else View.GONE
+            tabColor.visibility     = if (tab == 1) View.VISIBLE else View.GONE
+            tabLens.visibility      = if (tab == 2) View.VISIBLE else View.GONE
+            tabRecognize.visibility = if (tab == 3) View.VISIBLE else View.GONE
+            scrollView.scrollTo(0, 0)
+        }
+        tabEnhanceBtn.setOnClickListener { switchTab(0) }
+        tabColorBtn.setOnClickListener   { switchTab(1) }
+        tabLensBtn.setOnClickListener    { switchTab(2) }
+        tabRecognizeBtn.setOnClickListener { switchTab(3) }
+
         doneBtn.setOnClickListener { dialog.dismiss() }
 
         syncModeUI()
         syncBoxesUI()
+        syncFisheyeUI()
+        syncDistUI()
+        syncWaterUI()
         syncValueUI()
+        switchTab(0)
         dialog.show()
     }
 
@@ -2371,7 +3171,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
         // ★ 与 HUD/设置同源：用本地设置匹配当前模型；未命中时 selectedIndex = -1（不选中任何项）。
         //   旧代码取 native getCurrentModel()（未加载时为不存在的 yolov26n_320），
-        //   再 coerceAtLeast(0) 会把列表第一项 fishm_640 错误地标成当前模型。
+        //   再 coerceAtLeast(0) 会把列表第一项 fishn_640 错误地标成当前模型。
         val currentName = currentModelName()
         val selectedIndex = models.indexOf(currentName)
 
@@ -2664,6 +3464,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         mPicSaturation = settingsPrefs.getInt(KEY_PIC_SATURATION, 0)
         mPicSharpness = settingsPrefs.getInt(KEY_PIC_SHARPNESS, 0)
         mDrawBoxesEnabled = settingsPrefs.getBoolean(KEY_PIC_DRAW_BOXES, true)
+        // ★ 恢复曲面纠正与物体距离估算参数
+        mFisheyeEnabled = settingsPrefs.getBoolean(KEY_FISHEYE_ENABLED, false)
+        mFisheyeStrength = settingsPrefs.getFloat(KEY_FISHEYE_STRENGTH, 0.35f).coerceIn(0f, 1f)
+        mDistanceEnabled = settingsPrefs.getBoolean(KEY_DIST_ENABLED, true)
+        mDistFovDeg = settingsPrefs.getFloat(KEY_DIST_FOV, 120f).coerceIn(60f, 170f)
+        mWaterRemoveEnabled = settingsPrefs.getBoolean(KEY_WATER_REMOVE_ENABLED, true)
+        mWaterRemoveLevel = settingsPrefs.getInt(KEY_WATER_REMOVE_LEVEL, 1).coerceIn(0, 3)
+        Logger.i(TAG, "loadAllSettings: fisheye=$mFisheyeEnabled strength=$mFisheyeStrength " +
+            "zoomUsb=${settingsPrefs.getFloat(KEY_ZOOM_SCALE, 1f)} zoomPhone=${settingsPrefs.getFloat(KEY_PHONE_ZOOM_SCALE, 1f)}")
         applyPictureSettings()
         // ★ 恢复水平旋转索引（0..3 对应 0°/90°/180°/270°），与 routeCameraAction 的持久化配对；
         //   兼容任意脏数据：取模归一化到 0..3，保证画面与按钮文字一致
@@ -3188,14 +3997,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
             var i = 0
             val n = dets.size
-            while (i + 5 < n) {
+            while (i + 6 < n) {
                 val label = dets[i].toInt()
                 val prob  = dets[i + 1]
                 val x     = dets[i + 2] * sx
                 val y     = dets[i + 3] * sy
                 val w     = dets[i + 4] * sx
                 val h     = dets[i + 5] * sy
-                i += 6
+                // ★ 第 7 个 float 为估算距离(cm)，>0 时拼入标签文字（与识别框/录像一致）
+                val distCm = dets[i + 6].toInt()
+                i += 7
 
                 val color = Color.rgb(
                     (label * 50 + 50) % 255,
@@ -3206,7 +4017,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 canvas0.drawRect(x, y, x + w, y + h, boxPaint)
 
                 val name = classNames.getOrNull(label) ?: "类别$label"
-                val text = String.format(Locale.getDefault(), "%s %.0f%%", name, prob * 100f)
+                val text = if (distCm > 0) {
+                    String.format(Locale.getDefault(), "%s %.0f%% %dcm", name, prob * 100f, distCm)
+                } else {
+                    String.format(Locale.getDefault(), "%s %.0f%%", name, prob * 100f)
+                }
                 val textW = textPaint.measureText(text)
                 val textH = textPaint.textSize
                 val labelTop = (y - textH - 10f).coerceAtLeast(0f)
@@ -3365,6 +4180,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         super.onDestroyView()
         unregisterMediaObserver()
         unregisterUsbAttachWatcher()
+        stopUsbHotPlugPoll()
         stopDetectionLoop()
         stopPhoneRefreshLoop()
         closePhoneCamera()
@@ -3635,6 +4451,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val KEY_DEPTH_ENABLED = "depth_enabled"
         private const val KEY_AUTO_RECORD_ENABLED = "auto_record_enabled"
         private const val KEY_ZOOM_SCALE = "zoom_scale"
+        // ★ 手机源独立变焦倍率（避免手机最高 10x 与 USB 上限 4x 互相污染）
+        private const val KEY_PHONE_ZOOM_SCALE = "phone_zoom_scale"
         // ★ 画面调节（对齐鸿蒙 PictureSheet）
         private const val KEY_PIC_ENHANCE_MODE = "pic_enhance_mode"
         private const val KEY_PIC_BRIGHTNESS = "pic_brightness"
@@ -3642,6 +4460,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val KEY_PIC_SATURATION = "pic_saturation"
         private const val KEY_PIC_SHARPNESS = "pic_sharpness"
         private const val KEY_PIC_DRAW_BOXES = "pic_draw_boxes"
+        // ★ 曲面纠正（USB 广角/环视畸变矫正）
+        private const val KEY_FISHEYE_ENABLED = "fisheye_enabled"
+        private const val KEY_FISHEYE_STRENGTH = "fisheye_strength"
+        // ★ 物体距离估算（识别框/成片 cm 显示 + 镜头视场角）
+        private const val KEY_DIST_ENABLED = "distance_enabled"
+        private const val KEY_DIST_FOV = "distance_fov_deg"
+        // ★ 去水增强（水下自适应去色偏/去雾化）
+        private const val KEY_WATER_REMOVE_ENABLED = "water_remove_enabled"
+        private const val KEY_WATER_REMOVE_LEVEL = "water_remove_level"
         // ★ 水下推荐值（对齐鸿蒙 PictureSheet：亮度+15 锐度60 对比度+20 饱和度+10）
         private const val PIC_REC_BRIGHTNESS = 15
         private const val PIC_REC_SHARPNESS = 60
@@ -3663,6 +4490,20 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         private const val USB_RETRY_INTERVAL_MS = 2000L
         // ★ 新增：USB 最多重试次数
         private const val MAX_USB_RETRY = 5
+        // ★ USB 打开失败后的有限次自动退避重试
+        private const val USB_MAX_AUTO_RETRY = 3
+        // ★ USB 热插拔即时轮询：轮询间隔 / 发现后延迟推进打开 / 两次自动推进的最小间隔
+        //   ★ 350→150 / 450→200 / 1500→800：缩短插入后显示「正在连接」与自动推进打开的延迟
+        private const val USB_POLL_INTERVAL_MS = 150L
+        private const val USB_POLL_OPEN_DELAY_MS = 200L
+        private const val USB_POLL_OPEN_GAP_MS = 800L
+        // ★ OTG Host 接入早期提示：Host 接入后等待摄像头枚举的兜底时长（实测带网卡扩展坞约 4.7s）
+        private const val USB_EARLY_HINT_TIMEOUT_MS = 10000L
+        // ★ 系统 USB 状态广播与三星 OTG 接入广播（用于摄像头枚举完成前尽早提示正在连接）
+        private const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
+        private const val EXTRA_USB_HOST_CONNECTED = "host_connected"
+        private const val ACTION_SAMSUNG_OTG_CABLE = "com.samsung.UsbOtgCableConnection"
+        private const val EXTRA_SAMSUNG_OTG_CONNECT = "Connect"
 
         // ★ 系统快门音效候选路径（AOSP/厂商常见路径，命中即用；全部缺失时回退 ToneGenerator）
         private val SHUTTER_SOUND_PATHS = listOf(
@@ -3674,7 +4515,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             "/oem/media/audio/ui/camera_click.ogg"
         )
 
-        private const val DEFAULT_MODEL = "yolo26m_640"
+        private const val DEFAULT_MODEL = "yolo26n_640"
 
         private const val REFRESH_DEBOUNCE_MS = 800L
         private const val MEDIA_STORE_DELAY_MS = 800L

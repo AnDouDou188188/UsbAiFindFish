@@ -76,13 +76,14 @@ class DetectionOverlayView @JvmOverloads constructor(
                 val sy = height.toFloat() / frameHeight
 
                 var i = 0
-                while (i + 5 < arr.size) {
+                while (i + 6 < arr.size) {
                     val label = arr[i].toInt()
                     val prob = arr[i + 1]
                     var x = arr[i + 2] * sx
                     var y = arr[i + 3] * sy
                     val w = arr[i + 4] * sx
                     val h = arr[i + 5] * sy
+                    val distCm = arr[i + 6].toInt()
 
                     if (mirrored) {
                         x = width - x - w
@@ -95,7 +96,8 @@ class DetectionOverlayView @JvmOverloads constructor(
                     canvas.drawRect(x, y, x + w, y + h, paint)
 
                     val name = nameOf(label)
-                    val txt = "$name ${(prob * 100).toInt()}%"
+                    val txt = if (distCm > 0) "$name ${(prob * 100).toInt()}% ${distCm}cm"
+                              else "$name ${(prob * 100).toInt()}%"
                     val tw = textPaint.measureText(txt)
                     val bx = x
                     val by = if (y - 52 > 0) y - 52 else y + 4
@@ -110,7 +112,7 @@ class DetectionOverlayView @JvmOverloads constructor(
                     canvas.drawText(txt, bx + 8, by + 40, textPaint)
                     textPaint.color = Color.WHITE
 
-                    i += 6
+                    i += 7
                 }
             }
         }

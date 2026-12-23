@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 画面调节面板 Tab 页签背景：选中仅在底部画 28dp 青色圆角短横线指示条，无填充；与下方 pill 胶囊按钮样式区分 -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_selected="true">
+        <layer-list>
+            <item android:width="28dp" android:height="3dp" android:gravity="bottom|center_horizontal">
+                <shape android:shape="rectangle">
+                    <solid android:color="@color/pic_cyan" />
+                    <corners android:radius="1.5dp" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:drawable="@android:color/transparent" />
+</selector>

@@ -23,9 +23,15 @@ app/release/*.apk
 
 # 本地临时文件
 build_err.txt
+docs/_preview_diff.txt
 
 # 本地备份目录
 _res_backup/
+
+# 模型训练/导出中间产物（仅本地保留 weights 与 .ml_work）
+weights/
+.ml_work/
+runs/
 
 # NDK 构建中间产物（preBuild 每次自动重新生成，无需入库）
 libuvc/src/main/obj/
