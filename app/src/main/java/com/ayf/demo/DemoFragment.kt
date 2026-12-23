@@ -242,6 +242,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     /** assets/{model}.txt 类别列表缓存（避免每次打开弹窗重复读 assets） */
     private val mClassListCache = mutableMapOf<String, List<String>>()
 
+    /** 当前类别列表是否只是 FALLBACK_CLASSES 兜底（此时不允许回写用户勾选，避免覆盖已保存选择） */
+    private var mClassListIsFallback = false
+
     private val mSelectedClasses = mutableSetOf<String>()
 
     private var mMotionThreshold = 0.35f
@@ -378,6 +381,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         modelName.endsWith("_640") -> 640
         modelName.endsWith("_320") -> 320
         else -> 640
+    }
+
+    /**
+     * 读取当前应使用的推理输入尺寸：
+     *   优先用用户保存的尺寸（识别设置里选的 320/640），无保存值或非法值时才按模型名推断。
+     *   内置模型均为 640 训练，320 只是降分辨率提速档，不改变模型文件。
+     */
+    private fun resolveInputSize(modelName: String): Int {
+        val saved = settingsPrefs.getInt(KEY_INPUT_SIZE, 0)
+        return if (saved == 320 || saved == 640) saved else inferInputSize(modelName)
     }
 
     /**
@@ -1427,8 +1440,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         container.setBackgroundColor(Color.TRANSPARENT)
         container.children.forEach { it.visibility = View.VISIBLE }
 
-        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
-        mInputSize = inferInputSize(modelName)
+        val modelName = resolveCurrentModel()
+        mInputSize = resolveInputSize(modelName)
         settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
         try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
         Logger.i(TAG, "handleCameraOpened: model=$modelName inputSize=$mInputSize")
@@ -1487,9 +1500,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * 避免重复加载导致内存上涨与卡顿。
      */
     private fun ensureYoloLoaded() {
-        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        val modelName = resolveCurrentModel()
 
-        val inferredSize = inferInputSize(modelName)
+        val inferredSize = resolveInputSize(modelName)
         if (inferredSize != mInputSize) {
             mInputSize = inferredSize
             settingsPrefs.edit().putInt(KEY_INPUT_SIZE, inferredSize).apply()
@@ -1500,7 +1513,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         if (modelName == mLoadedModelName && UVCCamera.getCurrentModel() == modelName) {
             val classes = try { UVCCamera.getClassNames().toList() } catch (_: Throwable) { emptyList() }
             if (classes.isNotEmpty()) {
-                // ★ 统一解析已选类别：未保存过/旧版脏空值 → 默认全选；用户主动清空 → 保持空
+                // ★ 已选类别以保存值为准；没有保存值 → 默认一个都不选
                 mSelectedClasses.clear()
                 mSelectedClasses.addAll(resolveSelectedClasses(modelName, classes))
                 saveSelectedClasses(modelName)
@@ -1509,21 +1522,51 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
 
         Thread {
-            val ok = try { UVCCamera.initYolo(modelName) }
+            var loadedName = modelName
+            var ok = try { UVCCamera.initYolo(modelName) }
             catch (t: Throwable) { Logger.e(TAG, "initYolo failed", t); false }
+
+            // ★ 兜底：保存的模型文件缺失/损坏时，换 assets 中另一个可用模型再试一次，
+            //   成功后纠正本地设置，避免界面一直显示旧模型名且识别完全不工作。
+            if (!ok) {
+                val models = availableModels()
+                val fallback = models.firstOrNull { it != modelName }
+                if (fallback != null) {
+                    val size = resolveInputSize(fallback)
+                    try {
+                        UVCCamera.setInputSize(size)
+                        ok = UVCCamera.initYolo(fallback)
+                    } catch (t: Throwable) { Logger.e(TAG, "initYolo fallback failed", t); ok = false }
+                    if (ok) {
+                        loadedName = fallback
+                        mInputSize = size
+                        settingsPrefs.edit()
+                            .putString(KEY_CURRENT_MODEL, fallback)
+                            .putInt(KEY_INPUT_SIZE, size)
+                            .apply()
+                        Logger.w(TAG, "initYolo '$modelName' failed, fallback to '$fallback'")
+                    } else {
+                        try { UVCCamera.setInputSize(resolveInputSize(modelName)) } catch (_: Throwable) {}
+                    }
+                }
+            }
+
             mMainHandler.post {
                 if (!isAdded || isDetached) return@post
                 if (ok) {
-                    mLoadedModelName = modelName
+                    mLoadedModelName = loadedName
                     val classes = try { UVCCamera.getClassNames().toList() }
                     catch (_: Throwable) { emptyList() }
                     if (classes.isNotEmpty()) {
-                        // ★ 统一解析已选类别（同幂等分支）：默认全选，用户主动清空保持空
+                        // ★ 已选类别以保存值为准；没有保存值 → 默认一个都不选
                         mSelectedClasses.clear()
-                        mSelectedClasses.addAll(resolveSelectedClasses(modelName, classes))
-                        saveSelectedClasses(modelName)
+                        mSelectedClasses.addAll(resolveSelectedClasses(loadedName, classes))
+                        saveSelectedClasses(loadedName)
                     }
                     updateAllButtonUI()
+                    if (loadedName != modelName) {
+                        showTip("模型 $modelName 不可用，已回落到 $loadedName", isError = true, durationMs = 4000L)
+                    }
                 } else {
                     showTip("YOLO 加载失败: $modelName", isError = true, durationMs = 3500L)
                 }
@@ -1685,7 +1728,30 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      *   本地设置只在模型切换成功后才写入，始终等于“实际应生效的模型”。
      */
     private fun currentModelName(): String {
-        return settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        return resolveCurrentModel()
+    }
+
+    /** assets 下真实存在的模型（native 扫描 assets 目录里的 .param 文件，按名称排序） */
+    private fun availableModels(): List<String> =
+        try { UVCCamera.listModels()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
+
+    /**
+     * 读取当前应生效的模型名，并保证它在 assets 里真实存在：
+     *   保存值（旧版本可能保存的是已删除的 fishm_640 / yolo26m_640）不在模型列表里时，
+     *   回落到 DEFAULT_MODEL；默认模型也不存在则取列表第一个，并立即纠正本地设置，
+     *   避免每次启动都用不存在的模型名 initYolo 必然失败（界面显示 yolom / 识别全无）。
+     */
+    private fun resolveCurrentModel(): String {
+        val saved = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        val models = availableModels()
+        if (models.isEmpty() || models.contains(saved)) return saved
+        val fallback = if (models.contains(DEFAULT_MODEL)) DEFAULT_MODEL else models.first()
+        settingsPrefs.edit()
+            .putString(KEY_CURRENT_MODEL, fallback)
+            .putInt(KEY_INPUT_SIZE, resolveInputSize(fallback))
+            .apply()
+        Logger.w(TAG, "saved model '$saved' not found in assets, fallback to '$fallback'")
+        return fallback
     }
 
     /** 当前 YOLO 模型基础名（去掉 _640/_320 后缀，如 yolo26n_640 → yolo26n） */
@@ -1703,9 +1769,15 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val nativeModel = try { UVCCamera.getCurrentModel() } catch (_: Throwable) { "" }
         if (nativeModel == model) {
             val names = try { UVCCamera.getClassNames()?.toList() } catch (_: Throwable) { null }
-            if (!names.isNullOrEmpty()) return names
+            if (!names.isNullOrEmpty()) {
+                mClassListIsFallback = false
+                return names
+            }
         }
-        mClassListCache[model]?.let { return it }
+        mClassListCache[model]?.let {
+            mClassListIsFallback = false
+            return it
+        }
         val fromAssets = try {
             context?.assets?.open("${model}.txt")?.bufferedReader()?.use { reader ->
                 reader.readLines().map { it.trim() }.filter { it.isNotEmpty() }
@@ -1716,8 +1788,10 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
         if (fromAssets.isNotEmpty()) {
             mClassListCache[model] = fromAssets
+            mClassListIsFallback = false
             return fromAssets
         }
+        mClassListIsFallback = true
         return FALLBACK_CLASSES
     }
 
@@ -2156,8 +2230,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             c.onCameraOpened = {
                 hideLoading()
 
-                val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
-                mInputSize = inferInputSize(modelName)
+                val modelName = resolveCurrentModel()
+                mInputSize = resolveInputSize(modelName)
                 settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
                 try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
                 Logger.i(TAG, "phone camera opened: model=$modelName inputSize=$mInputSize")
@@ -2928,8 +3002,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         val seekBar         = view.findViewById<IndicatorSeekBar>(R.id.confidenceSeekBar)
         val valueTv         = view.findViewById<TextView>(R.id.confidenceValueTv)
         val currentModelTv  = view.findViewById<TextView>(R.id.currentModelTv)
-        val currentSizeTv   = view.findViewById<TextView>(R.id.currentSizeTv)
         val switchModelBtn  = view.findViewById<TextView>(R.id.switchModelBtn)
+        val currentSizeTv   = view.findViewById<TextView>(R.id.currentSizeTv)
         val switchSizeBtn   = view.findViewById<TextView>(R.id.switchSizeBtn)
         val selectAllBtn    = view.findViewById<TextView>(R.id.selectAllBtn)
         val clearAllBtn     = view.findViewById<TextView>(R.id.clearAllBtn)
@@ -2956,12 +3030,12 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
         fun rebuildClassGrid() {
             val classes = ALL_RECOGNIZE_CLASSES
-            // ★ 修订「类名默认不勾选」：统一按 resolveSelectedClasses 解析并回写：
-            //   从未保存过 → 默认全部勾选；旧版 bug 写入的空值（无“主动清空”标记）→ 同样恢复全选；
-            //   用户在弹窗里主动“清空 + 确定”才保持空。
+            // ★ 类名以保存值为准：没有保存值/保存值失效时默认一个都不勾选。
+            //   类别列表若只是兜底 4 个 COCO 类（assets 读取失败），不回写设置，避免覆盖已保存选择。
+            val classesReliable = !mClassListIsFallback && classes.isNotEmpty()
             mSelectedClasses.clear()
             mSelectedClasses.addAll(resolveSelectedClasses(currentModelName(), classes))
-            saveSelectedClasses()
+            if (classesReliable) saveSelectedClasses()
             grid.removeAllViews()
             grid.columnCount = 2
 
@@ -2997,11 +3071,11 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                         setMargins(margin, margin, margin, margin)
                     }
                 }
-                // ★ 对齐鸿蒙：勾选变化立即写入设置（弹窗关闭/取消都不丢）
+                // ★ 对齐鸿蒙：勾选变化立即写入设置（弹窗关闭/取消都不丢；兜底类别列表不回写）
                 cb.setOnCheckedChangeListener { _, checked ->
                     if (checked) mSelectedClasses.add(className)
                     else mSelectedClasses.remove(className)
-                    saveSelectedClasses()
+                    if (classesReliable) saveSelectedClasses()
                 }
                 grid.addView(cb)
             }
@@ -3020,18 +3094,17 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
             }
         }
 
+        // ★ 输入尺寸（320 / 640）只改变推理输入分辨率，模型本身不换：
+        //   内置模型均为 640 训练，320 仅降低分辨率（更快、精度略低），属于可选性能档
         switchSizeBtn?.setOnClickListener {
             val sizes = arrayOf("320", "640")
-            // ★ 未命中时传 -1（不预选任何项），不再 coerceAtLeast(0) 误选第一项
             val idx = sizes.indexOf(mInputSize.toString())
             MaterialDialog(ctx).show {
                 title(text = "选择输入尺寸")
                 listItemsSingleChoice(items = sizes.toList(), initialSelection = idx) { _, index, _ ->
                     val newSize = sizes[index].toInt()
                     if (newSize == mInputSize) return@listItemsSingleChoice
-                    applyInputSize(newSize, currentModelTv, currentSizeTv) {
-                        rebuildClassGrid()
-                    }
+                    applyInputSize(newSize, currentSizeTv)
                 }
             }
         }
@@ -3077,7 +3150,8 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
                 val cb = grid.getChildAt(i) as CheckBox
                 if (cb.isChecked) mSelectedClasses.add(cb.text.toString())
             }
-            saveSelectedClasses()
+            // 类别列表为兜底项时（assets 读取失败）不回写，避免覆盖已保存选择
+            if (!mClassListIsFallback) saveSelectedClasses()
             mRecognizeConfidence = seekBar.progress / 100f
             saveRecognizeConfidence()
             UVCCamera.setRecognizeConfidence(mRecognizeConfidence)
@@ -3095,63 +3169,44 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
-     * 应用新的 YOLO 输入尺寸（320/640）：重启识别会话并持久化。
+     * 切换 YOLO 推理输入尺寸（320 / 640）：沿用当前模型，仅改预处理分辨率并重新加载，
+     * 成功后持久化；失败回滚到原尺寸与原模型。
      *
      * @param newSize 目标输入尺寸
-     * @param currentModelTv 弹窗中展示当前模型的 TextView（同步刷新文案）
+     * @param currentSizeTv 弹窗中展示当前尺寸的 TextView
      */
-    private fun applyInputSize(newSize: Int,
-                               currentModelTv: TextView,
-                               currentSizeTv: TextView?,
-                               onSwitched: (() -> Unit)? = null) {
-        if (newSize == mInputSize) return
-        val modelName = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
-        val baseName = modelName.removeSuffix("_320").removeSuffix("_640")
-        val newModelName = "${baseName}_${newSize}"
+    private fun applyInputSize(newSize: Int, currentSizeTv: TextView?) {
+        val modelName = currentModelName()
         val oldSize = mInputSize
         showTip("正在切换到 ${newSize} 输入 …", durationMs = 6000L)
 
         Thread {
             val ok = try {
                 UVCCamera.setInputSize(newSize)
-                UVCCamera.initYolo(newModelName)
+                UVCCamera.initYolo(modelName)
             } catch (t: Throwable) { Logger.e(TAG, "applyInputSize failed", t); false }
 
             mMainHandler.post {
                 if (!isAdded || isDetached) return@post
                 if (!ok) {
-                    // ★ 失败回滚（立即生效不能留下半套状态）：
-                    //   native 的 input size 已被改成 newSize，且 self-test 失败时旧 g_yolo
-                    //   可能已被销毁；这里恢复旧尺寸并幂等重新 initYolo(oldModel)
-                    //   （旧模型仍完好时直接命中 native 缓存，几乎零开销）。
+                    // ★ 失败回滚：恢复原尺寸并用当前模型重新加载，避免留下半套状态
                     try {
                         UVCCamera.setInputSize(oldSize)
                         UVCCamera.initYolo(modelName)
                     } catch (_: Throwable) {}
-                    showTip("切换失败: 未找到 $newModelName.param", isError = true, durationMs = 5000L)
+                    showTip("切换输入尺寸失败，已恢复 ${oldSize}", isError = true, durationMs = 4000L)
                     return@post
                 }
                 mInputSize = newSize
-                mLoadedModelName = newModelName
+                mLoadedModelName = modelName
                 settingsPrefs.edit()
                     .putInt(KEY_INPUT_SIZE, newSize)
-                    .putString(KEY_CURRENT_MODEL, newModelName)
+                    .putString(KEY_CURRENT_MODEL, modelName)
                     .apply()
-
-                val newClasses = try { UVCCamera.getClassNames().toList() }
-                catch (_: Throwable) { emptyList() }
-                if (newClasses.isNotEmpty()) {
-                    // ★ 统一解析：尊重该模型已保存的选择，未保存/脏空值默认全选
-                    mSelectedClasses.clear()
-                    mSelectedClasses.addAll(resolveSelectedClasses(newModelName, newClasses))
-                    saveSelectedClasses(newModelName)
-                }
-                currentModelTv.text = newModelName
                 currentSizeTv?.text = newSize.toString()
                 try { UVCCamera.clearDetections() } catch (_: Throwable) {}
                 updateAllButtonUI()
-                onSwitched?.invoke()
-                showTip("已切换到 ${newSize}", durationMs = 3000L)
+                showTip("输入尺寸已切换为 ${newSize}", durationMs = 3000L)
             }
         }.start()
     }
@@ -3193,7 +3248,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * @param onSwitched 切换完成回调
      */
     private fun switchModel(modelName: String, currentModelTv: TextView, onSwitched: (() -> Unit)? = null) {
-        val inferredSize = inferInputSize(modelName)
+        val inferredSize = resolveInputSize(modelName)
         val oldModel = currentModelName()
         val oldSize = mInputSize
         try { UVCCamera.setInputSize(inferredSize) } catch (_: Throwable) {}
@@ -3425,9 +3480,9 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
      * 在 initData 阶段调用，保证重启后行为一致。
      */
     private fun loadAllSettings() {
-        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        val model = resolveCurrentModel()
 
-        mInputSize = inferInputSize(model)
+        mInputSize = resolveInputSize(model)
         settingsPrefs.edit().putInt(KEY_INPUT_SIZE, mInputSize).apply()
         try { UVCCamera.setInputSize(mInputSize) } catch (_: Throwable) {}
         Logger.i(TAG, "loadAllSettings: model=$model inputSize=$mInputSize")
@@ -3503,25 +3558,16 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
     }
 
     /**
-     * 统一解析某模型的已选类别集合（修订「类名默认不勾选」）：
-     *   1) 有保存值且与当前模型类目有交集 → 用保存值（保留用户的部分勾选）；
-     *   2) 从未保存过 → 默认全选；
-     *   3) 保存值为空但【没有】"主动清空"标记 → 视为旧版本 bug 写入的脏数据，恢复默认全选
-     *      （旧实现里相机未加载模型时打开弹窗，界面是回退的 4 个兜底类且全不勾，
-     *       点确定会把空串写进 prefs，之后永远不再默认全选）；
-     *   4) 保存值为空且有"主动清空"标记（用户在弹窗中清空并确定）→ 尊重用户选择保持空。
+     * 解析某模型的已选类别集合：
+     *   只取保存值（与该模型现有类目取交集，过滤掉旧版遗留的失效类名）；
+     *   没有保存值 / 保存值为空 → 返回空集合（默认一个都不选，由用户自行勾选）。
      */
     private fun resolveSelectedClasses(modelName: String, classes: List<String>): Set<String> {
         if (classes.isEmpty()) return emptySet()
         val classKey = classKeyFor(modelName)
-        val hasSaved = settingsPrefs.contains(classKey)
         val savedSet = (settingsPrefs.getString(classKey, "") ?: "")
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        val kept = savedSet.intersect(classes.toSet())
-        if (kept.isNotEmpty()) return kept
-        val explicitlyCleared = settingsPrefs.getBoolean(classClearedKeyFor(modelName), false)
-        if (!hasSaved || !explicitlyCleared) return classes.toSet()
-        return emptySet()
+        return savedSet.intersect(classes.toSet())
     }
 
     /**
@@ -3544,7 +3590,7 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
 
     /** 持久化识别置信度阈值 */
     private fun saveRecognizeConfidence() {
-        val model = settingsPrefs.getString(KEY_CURRENT_MODEL, DEFAULT_MODEL) ?: DEFAULT_MODEL
+        val model = resolveCurrentModel()
         settingsPrefs.edit().putFloat(confKeyFor(model), mRecognizeConfidence).apply()
     }
 
