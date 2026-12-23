@@ -132,6 +132,8 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                 device ?: return
                 // ★ OTG 网卡等非摄像头设备的兜底过滤：MultiCameraClient 已过滤，这里再防御一层，
                 //   防止其他调用路径把非摄像头设备带进授权/打开流程
+                // ★ USB 网卡/扩展坞网口无条件忽略（摄像头经扩展坞接入时避免被网卡抢占）
+                if (CameraUtils.isUsbNetworkDevice(device)) return
                 if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
                     Logger.i(TAG, "onAttachDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
                     return
@@ -239,6 +241,8 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
             override fun onDetachDec(device: UsbDevice?) {
                 device ?: return
                 // ★ 非摄像头设备（如 OTG 网卡）拔出不得影响当前摄像头会话
+                // ★ USB 网卡/扩展坞网口无条件忽略（摄像头经扩展坞接入时避免被网卡抢占）
+                if (CameraUtils.isUsbNetworkDevice(device)) return
                 if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
                     Logger.i(TAG, "onDetachDec ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
                     return
@@ -286,6 +290,8 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
                 device ?: return
                 ctrlBlock ?: return
                 // ★ 非摄像头设备（如 OTG 网卡）不得进入相机打开流程
+                // ★ USB 网卡/扩展坞网口无条件忽略（摄像头经扩展坞接入时避免被网卡抢占）
+                if (CameraUtils.isUsbNetworkDevice(device)) return
                 if (!CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
                     Logger.i(TAG, "onConnectDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
                     return
@@ -333,6 +339,7 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
 
             override fun onDisConnectDec(device: UsbDevice?, ctrlBlock: USBMonitor.UsbControlBlock?) {
                 // ★ 非摄像头设备（如 OTG 网卡）断连不得关闭当前摄像头或误报断开
+                if (device != null && CameraUtils.isUsbNetworkDevice(device)) return
                 if (device != null && !CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
                     Logger.i(TAG, "onDisConnectDec ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
                     return
@@ -352,6 +359,7 @@ abstract class CameraFragment : BaseFragment(), ICameraStateCallBack {
 
             override fun onCancelDev(device: UsbDevice?) {
                 // ★ 非摄像头设备（如 OTG 网卡）取消授权不得误报 USB 授权失败
+                if (device != null && CameraUtils.isUsbNetworkDevice(device)) return
                 if (device != null && !CameraUtils.isUsbCamera(device) && !CameraUtils.isFilterDevice(context, device)) {
                     Logger.i(TAG, "onCancelDev ignored non-camera device: ${device.deviceName} (${device.vendorId}/${device.productId})")
                     return

@@ -22,6 +22,7 @@ import com.ayf.ausbc.render.RenderManager
 import com.ayf.ausbc.render.env.RotateType
 import com.ayf.ausbc.utils.CameraUtils
 import com.ayf.ausbc.utils.CameraUtils.isFilterDevice
+import com.ayf.ausbc.utils.CameraUtils.isUsbNetworkDevice
 import com.ayf.ausbc.utils.CameraUtils.isUsbCamera
 import com.ayf.ausbc.utils.Logger
 import com.ayf.ausbc.utils.MediaUtils
@@ -61,7 +62,15 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              */
             override fun onAttach(device: UsbDevice?) {
                 device ?: return
-                // ★ OTG 网卡等非摄像头设备：在打 attach 日志前直接忽略，避免日志误导与无谓回放
+                // ★ OTG 网卡/扩展坞网口（AX88179A、CDC/NCM 等）：无条件忽略，
+                //   避免摄像头与网卡插在同一扩展坞时，网卡被当成摄像头带进授权/打开流程
+                if (isUsbNetworkDevice(device)) {
+                    if (Utils.debugCamera) {
+                        Logger.i(TAG, "ignore usb network device: ${device.deviceName} (${device.vendorId}/${device.productId})")
+                    }
+                    return
+                }
+                // ★ 其余非摄像头设备同样忽略，避免日志误导与无谓回放
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
                     if (Utils.debugCamera) {
                         Logger.i(TAG, "ignore non-camera device on attach: ${device.deviceName} (${device.vendorId}/${device.productId})")
@@ -83,6 +92,8 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              */
             override fun onDetach(device: UsbDevice?) {
                 device ?: return
+                // ★ USB 网卡/扩展坞网口：拔出不进入回调链
+                if (isUsbNetworkDevice(device)) return
                 // ★ 非摄像头设备（如 OTG 网卡）拔出不进入回调链
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
                     if (Utils.debugCamera) {
@@ -109,6 +120,8 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
                 createNew: Boolean
             ) {
                 device ?: return
+                // ★ USB 网卡/扩展坞网口无条件忽略
+                if (isUsbNetworkDevice(device)) return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
                     if (Utils.debugCamera) {
                         Logger.i(TAG, "ignore non-camera device on connect: ${device.deviceName} (${device.vendorId}/${device.productId})")
@@ -130,6 +143,8 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              */
             override fun onDisconnect(device: UsbDevice?, ctrlBlock: USBMonitor.UsbControlBlock?) {
                 device ?: return
+                // ★ USB 网卡/扩展坞网口无条件忽略
+                if (isUsbNetworkDevice(device)) return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
                     if (Utils.debugCamera) {
                         Logger.i(TAG, "ignore non-camera device on disconnect: ${device.deviceName} (${device.vendorId}/${device.productId})")
@@ -152,6 +167,8 @@ class MultiCameraClient(ctx: Context, callback: IDeviceConnectCallBack?) {
              */
             override fun onCancel(device: UsbDevice?) {
                 device ?: return
+                // ★ USB 网卡/扩展坞网口无条件忽略
+                if (isUsbNetworkDevice(device)) return
                 if (!isUsbCamera(device) && !isFilterDevice(ctx, device)) {
                     if (Utils.debugCamera) {
                         Logger.i(TAG, "ignore non-camera device on cancel: ${device.deviceName} (${device.vendorId}/${device.productId})")

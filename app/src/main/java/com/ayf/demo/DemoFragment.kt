@@ -16,6 +16,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.media.AudioAttributes
@@ -1102,10 +1103,18 @@ class DemoFragment : CameraFragment(), View.OnClickListener, CaptureMediaView.On
         }
     }
 
-    /** 直接枚举系统 UsbManager 查找在线 UVC 摄像头（不依赖 USBMonitor 是否注册） */
+    /**
+     * 直接枚举系统 UsbManager 查找在线 UVC 摄像头（不依赖 USBMonitor 是否注册）。
+     *
+     * ★ 兼容「摄像头经 USB 网卡/扩展坞接入」：先排除网卡等 CDC/ASIX 设备，
+     *   再优先选设备类本身就是 VIDEO 的摄像头；只有都不可用时才接受
+     *   default_device_filter.xml 白名单命中的复合设备，避免网卡抢占。
+     */
     private fun findLiveUvcDevice(): UsbDevice? = try {
         val usbManager = context?.getSystemService(Context.USB_SERVICE) as? UsbManager
-        usbManager?.deviceList?.values?.firstOrNull { CameraUtils.isUsbCamera(it) }
+        val all = usbManager?.deviceList?.values?.toList() ?: emptyList()
+        val cameras = all.filter { CameraUtils.isUsbCamera(it) && !CameraUtils.isUsbNetworkDevice(it) }
+        cameras.firstOrNull { it.deviceClass == UsbConstants.USB_CLASS_VIDEO } ?: cameras.firstOrNull()
     } catch (_: Throwable) {
         null
     }

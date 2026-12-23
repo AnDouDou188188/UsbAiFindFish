@@ -33,8 +33,7 @@ import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbInterface;
-import android.hardware.usb.UsbManager;
-import android.os.Build;
+import android.hardware.usb.UsbManager;import android.os.Build;
 import android.os.Handler;
 import android.text.TextUtils;
 import android.util.SparseArray;
@@ -86,6 +85,63 @@ public final class USBMonitor {
 	private final OnDeviceConnectListener mOnDeviceConnectListener;
 	private PendingIntent mPermissionIntent = null;
 	private List<DeviceFilter> mDeviceFilters = new ArrayList<DeviceFilter>();
+
+	// ───────── 设备分类常量（参考鸿蒙 UsbDeviceScanner 与 default_device_filter.xml）─────────
+	private static final int USB_CLASS_VIDEO = 14;      // UVC
+	private static final int USB_CLASS_COMM = 2;        // CDC 通信控制类（网卡/串口）
+	private static final int USB_CLASS_CDC_DATA = 10;   // CDC 数据类（网卡数据口）
+	private static final int USB_CLASS_MISC = 239;      // IAD 复合设备
+
+	/** ASIX 系列 USB 网卡芯片厂商（AX88179A / AX88179 / AX88772 等） */
+	private static final int VENDOR_ASIX = 0x0B95;
+
+	/**
+	 * ★ 是否 USB 网卡 / OTG 扩展坞网口（非摄像头）。
+	 *
+	 * 识别依据（与 {@code CameraUtils.isUsbNetworkDevice} 一致）：
+	 *   1) ASIX 厂商 VID（0x0B95）系列网卡芯片；
+	 *   2) CDC 通信控制类（class=2）/ CDC 数据类（class=10）设备或接口。
+	 *
+	 * 为什么必须在 USBMonitor 层过滤：摄像头与网卡插在同一个扩展坞时，两者都是
+	 * USB 设备；若网卡进入设备列表/回放 attach，上层的授权与 openDevice 流程可能
+	 * 先拿到网卡，结果摄像头永远打不开画面。
+	 */
+	public static boolean isNetworkDevice(final UsbDevice device) {
+		if (device == null) return false;
+		try {
+			if (device.getVendorId() == VENDOR_ASIX) return true;
+			if (device.getDeviceClass() == USB_CLASS_COMM) return true;
+			final int count = device.getInterfaceCount();
+			for (int i = 0; i < count; i++) {
+				final UsbInterface itf = device.getInterface(i);
+				if (itf == null) continue;
+				final int cls = itf.getInterfaceClass();
+				if (cls == USB_CLASS_COMM || cls == USB_CLASS_CDC_DATA) return true;
+			}
+		} catch (final Throwable ignore) {
+			// 个别机型查询接口信息会抛异常，按“不是网卡”处理，避免误杀摄像头
+		}
+		return false;
+	}
+
+	/**
+	 * ★ 是否 UVC 视频类设备（设备类=VIDEO，或 IAD/未声明类的复合设备接口中含 VIDEO）。
+	 */
+	public static boolean isVideoDevice(final UsbDevice device) {
+		if (device == null) return false;
+		try {
+			if (device.getDeviceClass() == USB_CLASS_VIDEO) return true;
+			if (device.getDeviceClass() == USB_CLASS_MISC || device.getDeviceClass() == 0) {
+				final int count = device.getInterfaceCount();
+				for (int i = 0; i < count; i++) {
+					final UsbInterface itf = device.getInterface(i);
+					if (itf != null && itf.getInterfaceClass() == USB_CLASS_VIDEO) return true;
+				}
+			}
+		} catch (final Throwable ignore) {
+		}
+		return false;
+	}
 
 	/**
 	 * コールバックをワーカースレッドで呼び出すためのハンドラー
@@ -341,19 +397,31 @@ public final class USBMonitor {
 		final HashMap<String, UsbDevice> deviceList = mUsbManager.getDeviceList();
 		final List<UsbDevice> result = new ArrayList<UsbDevice>();
 		if (deviceList != null) {
-			if ((filters == null) || filters.isEmpty()) {
-				result.addAll(deviceList.values());
-			} else {
-				for (final UsbDevice device: deviceList.values() ) {
-					// match devices
-					for (final DeviceFilter filter: filters) {
-						if ((filter != null) && filter.matches(device) || (filter != null && filter.mSubclass == device.getDeviceSubclass())) {
-							// when filter matches
-							if (!filter.isExclude) {
-								result.add(device);
-							}
-							break;
+			for (final UsbDevice device: deviceList.values() ) {
+				// ★ USB 网卡 / 扩展坞网口一律不进设备列表（否则摄像头经扩展坞接入时会被网卡抢占）
+				if (isNetworkDevice(device)) {
+					if (DEBUG) XLogWrapper.i(TAG, "skip network device: " + device.getDeviceName());
+					continue;
+				}
+				if ((filters == null) || filters.isEmpty()) {
+					result.add(device);
+					continue;
+				}
+				// match devices
+				for (final DeviceFilter filter: filters) {
+					if (filter == null) continue;
+					// ★ 旧实现第二个条件只比对 subclass（filter.mSubclass == device.getDeviceSubclass()），
+					//   任何 class 只要 subclass 相同就命中，等于把过滤器退化成万能匹配；
+					//   这里要求 class 也必须一致，避免把无关设备带进授权/打开流程。
+					final boolean matched = filter.matches(device)
+							|| (filter.mSubclass == device.getDeviceSubclass()
+								&& filter.mClass == device.getDeviceClass());
+					if (matched) {
+						// when filter matches
+						if (!filter.isExclude) {
+							result.add(device);
 						}
+						break;
 					}
 				}
 			}
@@ -719,6 +787,11 @@ public final class USBMonitor {
 				}
 			} else if (UsbManager.ACTION_USB_DEVICE_ATTACHED.equals(action)) {
 				final UsbDevice device = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+				// ★ USB 网卡 / 扩展坞网口（如 AX88179A）不进入附件流程，避免抢占摄像头的授权与打开
+				if (isNetworkDevice(device)) {
+					if (DEBUG) XLogWrapper.i(TAG, "ignore network device on attach: " + (device != null ? device.getDeviceName() : "null"));
+					return;
+				}
 				updatePermission(device, hasPermission(device));
 				processAttach(device);
 			} else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(action)) {
@@ -794,6 +867,9 @@ public final class USBMonitor {
 						// ★ 修复 USB 重复连接：已建立连接的设备不再回放 attach 事件，
 						//   避免轮询/权限变化对其重复 requestPermission → processConnect → 二次 open
 						//   （同一设备二次 UVCCamera.open 会抢占 streaming 接口，native 报 err=-99）
+						if (isNetworkDevice(device)) {
+							continue;
+						}
 						if (findCtrlBlock(device) != null) {
 							continue;
 						}
@@ -816,6 +892,11 @@ public final class USBMonitor {
 	 */
 	private void processConnect(final UsbDevice device) {
 		if (destroyed) return;
+		// ★ USB 网卡等非摄像头设备：不建立连接，避免无效控制块阻塞后续摄像头打开
+		if (isNetworkDevice(device)) {
+			if (DEBUG) XLogWrapper.i(TAG, "ignore network device on connect: " + (device != null ? device.getDeviceName() : "null"));
+			return;
+		}
 		updatePermission(device, true);
 		mAsyncHandler.post(() -> {
 			if (DEBUG) XLogWrapper.v(TAG, "processConnect:device=" + device.getDeviceName());
